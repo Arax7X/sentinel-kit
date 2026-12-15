@@ -1,6 +1,7 @@
 # SentinelKit
 
 ![Rust CI](https://github.com/Arax7X/sentinel-kit/actions/workflows/rust.yml/badge.svg)
+![Release](https://img.shields.io/github/v/release/Arax7X/sentinel-kit)
 
 SentinelKit is a defensive local Linux posture auditor written in Rust.
 
