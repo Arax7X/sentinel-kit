@@ -1,0 +1,300 @@
+use clap::Parser;
+use serde::Serialize;
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Parser)]
+#[command(name = "sentinel-kit")]
+#[command(about = "Audit local Linux security posture without network scanning")]
+struct Cli {
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct Finding {
+    category: &'static str,
+    severity: &'static str,
+    check: String,
+    evidence: String,
+    recommendation: String,
+}
+
+#[derive(Serialize)]
+struct Report {
+    host: String,
+    score: u32,
+    findings: Vec<Finding>,
+    summary: BTreeMap<&'static str, usize>,
+}
+
+fn host_name() -> String {
+    fs::read_to_string("/etc/hostname")
+        .unwrap_or_else(|_| "unknown".into())
+        .trim()
+        .to_string()
+}
+
+fn ssh_audit(root: &Path) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    let path = root.join("etc/ssh/sshd_config");
+    let Ok(contents) = fs::read_to_string(path) else {
+        return findings;
+    };
+
+    for line in contents
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+    {
+        let mut parts = line.split_whitespace();
+        let key = parts.next().unwrap_or_default().to_ascii_lowercase();
+        let value = parts.next().unwrap_or_default().to_ascii_lowercase();
+        if key == "permitrootlogin"
+            && matches!(
+                value.as_str(),
+                "yes" | "prohibit-password" | "without-password"
+            )
+        {
+            findings.push(Finding {
+                category: "ssh",
+                severity: "high",
+                check: "root SSH login policy".into(),
+                evidence: format!("PermitRootLogin {value}"),
+                recommendation: "Disable direct root login and require an administrator account with MFA or hardware-backed authentication.".into(),
+            });
+        }
+        if key == "passwordauthentication" && value == "yes" {
+            findings.push(Finding {
+                category: "ssh",
+                severity: "medium",
+                check: "password authentication".into(),
+                evidence: "PasswordAuthentication yes".into(),
+                recommendation: "Prefer SSH key or certificate authentication and disable password login when operationally safe.".into(),
+            });
+        }
+    }
+    findings
+}
+
+fn kernel_audit(root: &Path) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    let checks = [
+        (
+            "net/ipv4/ip_forward",
+            "IPv4 forwarding",
+            "Network forwarding is enabled",
+        ),
+        (
+            "net/ipv4/conf/all/rp_filter",
+            "reverse-path filtering",
+            "Reverse-path filtering is not enabled",
+        ),
+        (
+            "net/ipv4/conf/all/accept_redirects",
+            "ICMP redirects",
+            "ICMP redirects are accepted",
+        ),
+    ];
+
+    for (relative, label, evidence) in checks {
+        let path = root.join("proc/sys").join(relative);
+        let Ok(value) = fs::read_to_string(path) else {
+            continue;
+        };
+        let value = value.trim();
+        let unsafe_value = match relative {
+            "net/ipv4/conf/all/rp_filter" => value != "1",
+            _ => value == "1",
+        };
+        if unsafe_value {
+            findings.push(Finding {
+                category: "kernel",
+                severity: if relative == "net/ipv4/conf/all/rp_filter" { "medium" } else { "low" },
+                check: label.into(),
+                evidence: format!("{evidence}: {value}"),
+                recommendation: "Review this sysctl against the host role and apply a documented, persistent configuration.".into(),
+            });
+        }
+    }
+    findings
+}
+
+fn account_audit(root: &Path) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    let path = root.join("etc/passwd");
+    let Ok(contents) = fs::read_to_string(path) else {
+        return findings;
+    };
+    for line in contents.lines() {
+        let fields = line.split(':').collect::<Vec<_>>();
+        if fields.len() < 7 {
+            continue;
+        }
+        let uid = fields[2].parse::<u32>().unwrap_or(u32::MAX);
+        if uid == 0 && fields[0] != "root" {
+            findings.push(Finding {
+                category: "accounts",
+                severity: "high",
+                check: "duplicate UID 0 account".into(),
+                evidence: format!("{} has UID 0", fields[0]),
+                recommendation: "Remove duplicate privileges or assign a unique, non-zero UID."
+                    .into(),
+            });
+        }
+    }
+    findings
+}
+
+fn file_audit(root: &Path) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    let path = root.join("etc/login.defs");
+    if let Ok(contents) = fs::read_to_string(path) {
+        for line in contents
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        {
+            let mut parts = line.split_whitespace();
+            let key = parts.next().unwrap_or_default();
+            let value = parts.next().unwrap_or_default();
+            if key == "UMASK" && matches!(value, "000" | "022") {
+                let severity = if value == "000" { "medium" } else { "low" };
+                findings.push(Finding {
+                    category: "filesystem",
+                    severity,
+                    check: "default login umask".into(),
+                    evidence: format!("UMASK {value}"),
+                    recommendation: "Review whether a stricter, service-aware umask is appropriate for this host.".into(),
+                });
+            }
+        }
+    }
+    findings
+}
+
+fn listening_ports(root: &Path) -> Vec<String> {
+    let mut ports = Vec::new();
+    for relative in ["proc/net/tcp", "proc/net/tcp6"] {
+        let Ok(contents) = fs::read_to_string(root.join(relative)) else {
+            continue;
+        };
+        for line in contents.lines().skip(1) {
+            let fields = line.split_whitespace().collect::<Vec<_>>();
+            if fields.len() < 4 {
+                continue;
+            }
+            let state = fields[3];
+            let local_address = fields[1];
+            if state == "0A" {
+                if let Some((_, hex_port)) = local_address.rsplit_once(':') {
+                    if let Ok(port) = u16::from_str_radix(hex_port, 16) {
+                        ports.push(port.to_string());
+                    }
+                }
+            }
+        }
+    }
+    ports.sort();
+    ports.dedup();
+    ports
+}
+
+fn score(findings: &[Finding]) -> u32 {
+    let deductions: u32 = findings
+        .iter()
+        .map(|finding| match finding.severity {
+            "high" => 12,
+            "medium" => 6,
+            "low" => 2,
+            _ => 1,
+        })
+        .sum();
+    100u32.saturating_sub(deductions)
+}
+
+fn run(root: &Path) -> Report {
+    let mut findings = Vec::new();
+    findings.extend(ssh_audit(root));
+    findings.extend(kernel_audit(root));
+    findings.extend(account_audit(root));
+    findings.extend(file_audit(root));
+
+    let listening = listening_ports(root);
+    if !listening.is_empty() {
+        findings.push(Finding {
+            category: "network",
+            severity: "info",
+            check: "TCP listeners observed".into(),
+            evidence: format!("Listening ports: {}", listening.join(", ")),
+            recommendation: "Review each listener for an approved service, bind address, and documented exposure.".into(),
+        });
+    }
+
+    let mut summary = BTreeMap::new();
+    for finding in &findings {
+        *summary.entry(finding.severity).or_insert(0) += 1;
+    }
+    Report {
+        host: if root == Path::new("/") {
+            host_name()
+        } else {
+            root.file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("snapshot")
+                .to_string()
+        },
+        score: score(&findings),
+        findings,
+        summary,
+    }
+}
+
+fn main() {
+    let cli = Cli::parse();
+    let root = PathBuf::from("/");
+    let report = run(&root);
+    if cli.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_default()
+        );
+    } else {
+        println!("SentinelKit local posture report");
+        println!("Host: {}", report.host);
+        println!("Security score: {}/100", report.score);
+        for finding in &report.findings {
+            println!(
+                "[{}] {} — {}",
+                finding.severity, finding.check, finding.evidence
+            );
+            println!("  Recommendation: {}", finding.recommendation);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn score_never_drops_below_zero() {
+        let findings = vec![
+            Finding {
+                category: "test",
+                severity: "high",
+                check: "test".into(),
+                evidence: "test".into(),
+                recommendation: "test".into(),
+            };
+            20
+        ];
+        assert_eq!(score(&findings), 0);
+    }
+
+    #[test]
+    fn listening_ports_can_be_empty() {
+        assert!(listening_ports(Path::new("/path/that/does/not/exist")).is_empty());
+    }
+}
