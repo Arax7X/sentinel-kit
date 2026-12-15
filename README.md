@@ -1,5 +1,7 @@
 # SentinelKit
 
+![Rust CI](https://github.com/Arax7X/sentinel-kit/actions/workflows/rust.yml/badge.svg)
+
 SentinelKit is a defensive local Linux posture auditor written in Rust.
 
 It reads only local system configuration and `/proc` state. It does not scan remote hosts, exploit services, capture traffic, or change system settings.
