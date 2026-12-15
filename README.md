@@ -24,6 +24,17 @@ sudo cargo run -- --json
 
 Running without elevated privileges is sufficient for most readable system checks.
 
+## Linux support targets
+
+| Distribution family | Status |
+|---|---|
+| Debian / Ubuntu | Primary target |
+| Arch / Arch-based | Supported |
+| Fedora / RHEL | Supported |
+| Alpine | Basic `/proc` checks |
+
+The auditor reads `/proc` and standard configuration files; it does not replace a full compliance framework.
+
 ## Development
 
 ```bash
