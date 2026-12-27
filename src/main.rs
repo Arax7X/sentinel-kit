@@ -159,8 +159,8 @@ fn file_audit(root: &Path) -> Vec<Finding> {
             let mut parts = line.split_whitespace();
             let key = parts.next().unwrap_or_default();
             let value = parts.next().unwrap_or_default();
-            if key == "UMASK" && matches!(value, "000" | "022") {
-                let severity = if value == "000" { "medium" } else { "low" };
+            if key == "UMASK" && matches!(value, "000" | "022" | "0000" | "0022") {
+                let severity = if value.trim_start_matches('0').is_empty() { "medium" } else { "low" };
                 findings.push(Finding {
                     category: "filesystem",
                     severity,
@@ -339,5 +339,26 @@ mod rp_filter {
     fn loose_mode_is_not_a_finding() {
         let root = root("rp", &[("proc/sys/net/ipv4/conf/all/rp_filter", "2\n")]);
         assert!(kernel_audit(&root).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod umask {
+    use super::*;
+
+    fn root(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("sk-{name}-{}", std::process::id()));
+        for (path, text) in files {
+            let full = root.join(path);
+            fs::create_dir_all(full.parent().unwrap()).unwrap();
+            fs::write(full, text).unwrap();
+        }
+        root
+    }
+
+    #[test]
+    fn four_digit_umask() {
+        let root = root("umask", &[("etc/login.defs", "UMASK 0022\n")]);
+        assert_eq!(file_audit(&root).len(), 1);
     }
 }

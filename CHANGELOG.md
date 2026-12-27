@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A umask written as 0022 is found
 - Loose reverse-path filtering (2) is no longer reported as off
 - Listening ports are listed in number order
 
