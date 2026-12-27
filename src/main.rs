@@ -10,6 +10,9 @@ use std::path::{Path, PathBuf};
 struct Cli {
     #[arg(long)]
     json: bool,
+    /// Audit the files under this folder instead of the running system.
+    #[arg(long, default_value = "/")]
+    root: PathBuf,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -285,8 +288,11 @@ fn run(root: &Path) -> Report {
 
 fn main() {
     let cli = Cli::parse();
-    let root = PathBuf::from("/");
-    let report = run(&root);
+    if !cli.root.is_dir() {
+        eprintln!("sentinel-kit: {} is not a folder", cli.root.display());
+        std::process::exit(2);
+    }
+    let report = run(&cli.root);
     if cli.json {
         println!(
             "{}",
