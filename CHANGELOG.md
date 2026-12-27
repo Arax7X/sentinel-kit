@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Loose reverse-path filtering (2) is no longer reported as off
 - Listening ports are listed in number order
 
 ## 0.1.0

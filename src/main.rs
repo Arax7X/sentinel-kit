@@ -105,7 +105,7 @@ fn kernel_audit(root: &Path) -> Vec<Finding> {
         };
         let value = value.trim();
         let unsafe_value = match relative {
-            "net/ipv4/conf/all/rp_filter" => value != "1",
+            "net/ipv4/conf/all/rp_filter" => value != "1" && value != "2",
             _ => value == "1",
         };
         if unsafe_value {
@@ -318,5 +318,26 @@ mod port_order {
         let text = "header\n0: 00000000:03E8 0:0 0A\n1: 00000000:0016 0:0 0A\n";
         let root = root("ports", &[("proc/net/tcp", text)]);
         assert_eq!(listening_ports(&root), ["22", "1000"]);
+    }
+}
+
+#[cfg(test)]
+mod rp_filter {
+    use super::*;
+
+    fn root(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("sk-{name}-{}", std::process::id()));
+        for (path, text) in files {
+            let full = root.join(path);
+            fs::create_dir_all(full.parent().unwrap()).unwrap();
+            fs::write(full, text).unwrap();
+        }
+        root
+    }
+
+    #[test]
+    fn loose_mode_is_not_a_finding() {
+        let root = root("rp", &[("proc/sys/net/ipv4/conf/all/rp_filter", "2\n")]);
+        assert!(kernel_audit(&root).is_empty());
     }
 }
