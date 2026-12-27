@@ -99,6 +99,15 @@ fn ssh_audit(root: &Path) -> Vec<Finding> {
                 recommendation: "Disable direct root login and require an administrator account with MFA or hardware-backed authentication.".into(),
             });
         }
+        if key == "permitemptypasswords" && value == "yes" {
+            findings.push(Finding {
+                category: "ssh",
+                severity: "high",
+                check: "empty SSH passwords".into(),
+                evidence: "PermitEmptyPasswords yes".into(),
+                recommendation: "Set PermitEmptyPasswords no.".into(),
+            });
+        }
         if key == "passwordauthentication" && value == "yes" {
             findings.push(Finding {
                 category: "ssh",
@@ -474,5 +483,22 @@ mod empty_password {
         let found = password_audit(&root);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].evidence, "a has no password");
+    }
+}
+
+#[cfg(test)]
+mod empty_ssh {
+    use super::*;
+
+    #[test]
+    fn empty_passwords_are_high() {
+        let root = std::env::temp_dir().join(format!("sk-emptyssh-{}", std::process::id()));
+        fs::create_dir_all(root.join("etc/ssh")).unwrap();
+        fs::write(
+            root.join("etc/ssh/sshd_config"),
+            "PermitEmptyPasswords yes\n",
+        )
+        .unwrap();
+        assert_eq!(ssh_audit(&root)[0].severity, "high");
     }
 }
