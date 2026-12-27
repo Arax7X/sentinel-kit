@@ -39,18 +39,46 @@ fn host_name() -> String {
 fn ssh_audit(root: &Path) -> Vec<Finding> {
     let mut findings = Vec::new();
     let path = root.join("etc/ssh/sshd_config");
-    let Ok(contents) = fs::read_to_string(path) else {
+    let Ok(main) = fs::read_to_string(path) else {
         return findings;
     };
+    // Drop-in files are included at the top, and sshd keeps the first value it sees.
+    let mut drop_ins: Vec<_> = fs::read_dir(root.join("etc/ssh/sshd_config.d"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|e| e == "conf"))
+        .collect();
+    drop_ins.sort();
+    let mut contents = String::new();
+    if main.lines().any(|l| l.trim_start().starts_with("Include ")) {
+        for file in drop_ins {
+            contents.push_str(&fs::read_to_string(file).unwrap_or_default());
+            contents.push('\n');
+        }
+    }
+    contents.push_str(&main);
+    let mut seen = std::collections::HashSet::new();
 
     for line in contents
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
     {
-        let mut parts = line.split_whitespace();
+        // "Key value" and "Key=value" are both allowed.
+        let mut parts = line
+            .split(|c: char| c.is_whitespace() || c == '=')
+            .filter(|part| !part.is_empty());
         let key = parts.next().unwrap_or_default().to_ascii_lowercase();
+        // Settings under Match only apply to some connections.
+        if key == "match" {
+            break;
+        }
         let value = parts.next().unwrap_or_default().to_ascii_lowercase();
+        if !seen.insert(key.clone()) {
+            continue;
+        }
         if key == "permitrootlogin"
             && matches!(
                 value.as_str(),
@@ -360,5 +388,30 @@ mod umask {
     fn four_digit_umask() {
         let root = root("umask", &[("etc/login.defs", "UMASK 0022\n")]);
         assert_eq!(file_audit(&root).len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod ssh_dropins {
+    use super::*;
+
+    fn root(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("sk-{name}-{}", std::process::id()));
+        for (path, text) in files {
+            let full = root.join(path);
+            fs::create_dir_all(full.parent().unwrap()).unwrap();
+            fs::write(full, text).unwrap();
+        }
+        root
+    }
+
+    #[test]
+    fn drop_in_wins_over_the_main_file() {
+        let root = root("ssh", &[
+            ("etc/ssh/sshd_config", "Include /etc/ssh/sshd_config.d/*.conf\nPermitRootLogin yes\n"),
+            ("etc/ssh/sshd_config.d/a.conf", "PermitRootLogin no\nPasswordAuthentication=yes\n"),
+        ]);
+        let found: Vec<_> = ssh_audit(&root).into_iter().map(|f| f.evidence).collect();
+        assert_eq!(found, ["PasswordAuthentication yes"]);
     }
 }
