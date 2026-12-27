@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Listening ports are listed in number order
+
 ## 0.1.0
 
 - Initial local Linux posture report

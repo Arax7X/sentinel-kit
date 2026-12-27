@@ -196,7 +196,7 @@ fn listening_ports(root: &Path) -> Vec<String> {
             }
         }
     }
-    ports.sort();
+    ports.sort_by_key(|port| port.parse::<u16>().unwrap_or(u16::MAX));
     ports.dedup();
     ports
 }
@@ -296,5 +296,27 @@ mod tests {
     #[test]
     fn listening_ports_can_be_empty() {
         assert!(listening_ports(Path::new("/path/that/does/not/exist")).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod port_order {
+    use super::*;
+
+    fn root(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("sk-{name}-{}", std::process::id()));
+        for (path, text) in files {
+            let full = root.join(path);
+            fs::create_dir_all(full.parent().unwrap()).unwrap();
+            fs::write(full, text).unwrap();
+        }
+        root
+    }
+
+    #[test]
+    fn ports_are_in_number_order() {
+        let text = "header\n0: 00000000:03E8 0:0 0A\n1: 00000000:0016 0:0 0A\n";
+        let root = root("ports", &[("proc/net/tcp", text)]);
+        assert_eq!(listening_ports(&root), ["22", "1000"]);
     }
 }
