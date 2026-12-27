@@ -181,6 +181,26 @@ fn account_audit(root: &Path) -> Vec<Finding> {
     findings
 }
 
+fn password_audit(root: &Path) -> Vec<Finding> {
+    let Ok(contents) = fs::read_to_string(root.join("etc/shadow")) else {
+        return Vec::new();
+    };
+    contents
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split(':');
+            let (name, hash) = (fields.next()?, fields.next()?);
+            (!name.is_empty() && hash.is_empty()).then(|| Finding {
+                category: "accounts",
+                severity: "high",
+                check: "empty password".into(),
+                evidence: format!("{name} has no password"),
+                recommendation: "Set a password or lock the account with passwd -l.".into(),
+            })
+        })
+        .collect()
+}
+
 fn file_audit(root: &Path) -> Vec<Finding> {
     let mut findings = Vec::new();
     let path = root.join("etc/login.defs");
@@ -257,6 +277,7 @@ fn run(root: &Path) -> Report {
     findings.extend(ssh_audit(root));
     findings.extend(kernel_audit(root));
     findings.extend(account_audit(root));
+    findings.extend(password_audit(root));
     findings.extend(file_audit(root));
 
     let listening = listening_ports(root);
@@ -438,5 +459,20 @@ mod ssh_dropins {
         );
         let found: Vec<_> = ssh_audit(&root).into_iter().map(|f| f.evidence).collect();
         assert_eq!(found, ["PasswordAuthentication yes"]);
+    }
+}
+
+#[cfg(test)]
+mod empty_password {
+    use super::*;
+
+    #[test]
+    fn only_the_empty_hash_is_reported() {
+        let root = std::env::temp_dir().join(format!("sk-shadow-{}", std::process::id()));
+        fs::create_dir_all(root.join("etc")).unwrap();
+        fs::write(root.join("etc/shadow"), "a::1:\nb:!:1:\nc:$6$x:1:\n").unwrap();
+        let found = password_audit(&root);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].evidence, "a has no password");
     }
 }
