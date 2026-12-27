@@ -13,6 +13,9 @@ struct Cli {
     /// Audit the files under this folder instead of the running system.
     #[arg(long, default_value = "/")]
     root: PathBuf,
+    /// Exit with status 1 when the score is lower than this.
+    #[arg(long)]
+    fail_under: Option<u32>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -309,6 +312,9 @@ fn main() {
             );
             println!("  Recommendation: {}", finding.recommendation);
         }
+    }
+    if cli.fail_under.is_some_and(|minimum| report.score < minimum) {
+        std::process::exit(1);
     }
 }
 
