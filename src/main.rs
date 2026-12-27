@@ -123,6 +123,29 @@ fn ssh_audit(root: &Path) -> Vec<Finding> {
 
 fn kernel_audit(root: &Path) -> Vec<Finding> {
     let mut findings = Vec::new();
+    // Settings where a specific value is the hardened one.
+    for (relative, wanted, label) in [
+        (
+            "kernel/randomize_va_space",
+            "2",
+            "address space randomisation",
+        ),
+        ("fs/protected_symlinks", "1", "symlink protection"),
+        ("fs/protected_hardlinks", "1", "hard link protection"),
+    ] {
+        let Ok(value) = fs::read_to_string(root.join("proc/sys").join(relative)) else {
+            continue;
+        };
+        if value.trim() != wanted {
+            findings.push(Finding {
+                category: "kernel",
+                severity: "medium",
+                check: label.into(),
+                evidence: format!("{relative} is {}, expected {wanted}", value.trim()),
+                recommendation: "Set the expected value in /etc/sysctl.d and reload.".into(),
+            });
+        }
+    }
     let checks = [
         (
             "net/ipv4/ip_forward",
@@ -500,5 +523,18 @@ mod empty_ssh {
         )
         .unwrap();
         assert_eq!(ssh_audit(&root)[0].severity, "high");
+    }
+}
+
+#[cfg(test)]
+mod hardening {
+    use super::*;
+
+    #[test]
+    fn weak_value_is_reported() {
+        let root = std::env::temp_dir().join(format!("sk-aslr-{}", std::process::id()));
+        fs::create_dir_all(root.join("proc/sys/kernel")).unwrap();
+        fs::write(root.join("proc/sys/kernel/randomize_va_space"), "0\n").unwrap();
+        assert_eq!(kernel_audit(&root).len(), 1);
     }
 }
