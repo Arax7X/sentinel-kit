@@ -188,7 +188,11 @@ fn file_audit(root: &Path) -> Vec<Finding> {
             let key = parts.next().unwrap_or_default();
             let value = parts.next().unwrap_or_default();
             if key == "UMASK" && matches!(value, "000" | "022" | "0000" | "0022") {
-                let severity = if value.trim_start_matches('0').is_empty() { "medium" } else { "low" };
+                let severity = if value.trim_start_matches('0').is_empty() {
+                    "medium"
+                } else {
+                    "low"
+                };
                 findings.push(Finding {
                     category: "filesystem",
                     severity,
@@ -407,10 +411,19 @@ mod ssh_dropins {
 
     #[test]
     fn drop_in_wins_over_the_main_file() {
-        let root = root("ssh", &[
-            ("etc/ssh/sshd_config", "Include /etc/ssh/sshd_config.d/*.conf\nPermitRootLogin yes\n"),
-            ("etc/ssh/sshd_config.d/a.conf", "PermitRootLogin no\nPasswordAuthentication=yes\n"),
-        ]);
+        let root = root(
+            "ssh",
+            &[
+                (
+                    "etc/ssh/sshd_config",
+                    "Include /etc/ssh/sshd_config.d/*.conf\nPermitRootLogin yes\n",
+                ),
+                (
+                    "etc/ssh/sshd_config.d/a.conf",
+                    "PermitRootLogin no\nPasswordAuthentication=yes\n",
+                ),
+            ],
+        );
         let found: Vec<_> = ssh_audit(&root).into_iter().map(|f| f.evidence).collect();
         assert_eq!(found, ["PasswordAuthentication yes"]);
     }
