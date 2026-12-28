@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- With `--root`, the report names the audited system from its `/etc/hostname`.
 - Root login by key only (`prohibit-password`) is now low, not high.
 - SSH drop-in files, `Key=value` and first-value-wins are handled as sshd does
 - A umask written as 0022 is found

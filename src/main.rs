@@ -38,10 +38,15 @@ struct Report {
     summary: BTreeMap<&'static str, usize>,
 }
 
-fn host_name() -> String {
-    fs::read_to_string("/etc/hostname")
-        .unwrap_or_else(|_| "unknown".into())
-        .trim()
+/// The audited system's own name, or the folder's name when it has none.
+fn host_name(root: &Path) -> String {
+    let written = fs::read_to_string(root.join("etc/hostname")).unwrap_or_default();
+    if !written.trim().is_empty() {
+        return written.trim().to_string();
+    }
+    root.file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("unknown")
         .to_string()
 }
 
@@ -342,14 +347,7 @@ fn run(root: &Path) -> Report {
         *summary.entry(finding.severity).or_insert(0) += 1;
     }
     Report {
-        host: if root == Path::new("/") {
-            host_name()
-        } else {
-            root.file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or("snapshot")
-                .to_string()
-        },
+        host: host_name(root),
         score: score(&findings),
         findings,
         summary,
@@ -581,5 +579,18 @@ mod key_only_root {
             fs::write(root.join("etc/ssh/sshd_config"), text).unwrap();
             assert_eq!(ssh_audit(&root)[0].severity, severity);
         }
+    }
+}
+
+#[cfg(test)]
+mod snapshot_name {
+    use super::*;
+
+    #[test]
+    fn a_snapshot_reports_its_own_host_name() {
+        let root = std::env::temp_dir().join(format!("sk-host-{}", std::process::id()));
+        fs::create_dir_all(root.join("etc")).unwrap();
+        fs::write(root.join("etc/hostname"), "db01\n").unwrap();
+        assert_eq!(host_name(&root), "db01");
     }
 }
