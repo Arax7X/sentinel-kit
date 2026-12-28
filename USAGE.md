@@ -52,3 +52,5 @@ sentinel-kit --root /mnt/image --fail-under 80
 ## Shorter report
 
 `sentinel-kit --min-severity medium` lists only medium and high findings. The score still counts everything.
+
+Listening ports that only the machine itself can reach are marked `local only`.

@@ -274,31 +274,47 @@ fn file_audit(root: &Path) -> Vec<Finding> {
     findings
 }
 
-fn listening_ports(root: &Path) -> Vec<String> {
-    let mut ports = Vec::new();
+/// Loopback addresses as /proc writes them: 127.x.x.x and ::1.
+fn is_loopback(address: &str) -> bool {
+    (address.len() == 8 && address.ends_with("7F"))
+        || address == "00000000000000000000000001000000"
+        || (address.starts_with("0000000000000000FFFF0000") && address.ends_with("7F"))
+}
+
+/// Listening ports, and whether each only accepts connections from this machine.
+fn listeners(root: &Path) -> BTreeMap<u16, bool> {
+    let mut ports = BTreeMap::new();
     for relative in ["proc/net/tcp", "proc/net/tcp6"] {
         let Ok(contents) = fs::read_to_string(root.join(relative)) else {
             continue;
         };
         for line in contents.lines().skip(1) {
             let fields = line.split_whitespace().collect::<Vec<_>>();
-            if fields.len() < 4 {
+            if fields.len() < 4 || fields[3] != "0A" {
                 continue;
             }
-            let state = fields[3];
-            let local_address = fields[1];
-            if state == "0A" {
-                if let Some((_, hex_port)) = local_address.rsplit_once(':') {
-                    if let Ok(port) = u16::from_str_radix(hex_port, 16) {
-                        ports.push(port.to_string());
-                    }
+            if let Some((address, hex_port)) = fields[1].rsplit_once(':') {
+                if let Ok(port) = u16::from_str_radix(hex_port, 16) {
+                    // One reachable address is enough to make the port reachable.
+                    *ports.entry(port).or_insert(true) &= is_loopback(address);
                 }
             }
         }
     }
-    ports.sort_by_key(|port| port.parse::<u16>().unwrap_or(u16::MAX));
-    ports.dedup();
     ports
+}
+
+fn listening_ports(root: &Path) -> Vec<String> {
+    listeners(root)
+        .into_iter()
+        .map(|(port, local)| {
+            if local {
+                format!("{port} (local only)")
+            } else {
+                port.to_string()
+            }
+        })
+        .collect()
 }
 
 fn rank(severity: &str) -> u8 {
@@ -592,5 +608,20 @@ mod snapshot_name {
         fs::create_dir_all(root.join("etc")).unwrap();
         fs::write(root.join("etc/hostname"), "db01\n").unwrap();
         assert_eq!(host_name(&root), "db01");
+    }
+}
+
+#[cfg(test)]
+mod local_only {
+    use super::*;
+
+    #[test]
+    fn loopback_listeners_are_marked() {
+        let root = std::env::temp_dir().join(format!("sk-local-{}", std::process::id()));
+        fs::create_dir_all(root.join("proc/net")).unwrap();
+        let text =
+            "header\n0: 0100007F:1538 0:0 0A\n1: 00000000:0016 0:0 0A\n2: 0100007F:0016 0:0 0A\n";
+        fs::write(root.join("proc/net/tcp"), text).unwrap();
+        assert_eq!(listening_ports(&root), ["22", "5432 (local only)"]);
     }
 }

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Ports that only accept connections from the same machine are marked `local only`.
 - With `--root`, the report names the audited system from its `/etc/hostname`.
 - Root login by key only (`prohibit-password`) is now low, not high.
 - SSH drop-in files, `Key=value` and first-value-wins are handled as sshd does
