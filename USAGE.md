@@ -48,3 +48,7 @@ sentinel-kit --root /mnt/image --fail-under 80
 ```
 
 `--root` audits the files of a mounted image or copied system. `--fail-under` exits with status 1 when the score is lower. Empty passwords, weak SSH settings and weak kernel hardening are reported.
+
+## Shorter report
+
+`sentinel-kit --min-severity medium` lists only medium and high findings. The score still counts everything.
