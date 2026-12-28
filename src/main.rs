@@ -16,6 +16,9 @@ struct Cli {
     /// Exit with status 1 when the score is lower than this.
     #[arg(long)]
     fail_under: Option<u32>,
+    /// Only list findings at this severity or higher. The score counts all of them.
+    #[arg(long, value_parser = ["high", "medium", "low", "info"], default_value = "info")]
+    min_severity: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -291,6 +294,15 @@ fn listening_ports(root: &Path) -> Vec<String> {
     ports
 }
 
+fn rank(severity: &str) -> u8 {
+    match severity {
+        "high" => 3,
+        "medium" => 2,
+        "low" => 1,
+        _ => 0,
+    }
+}
+
 fn score(findings: &[Finding]) -> u32 {
     let deductions: u32 = findings
         .iter()
@@ -348,7 +360,10 @@ fn main() {
         eprintln!("sentinel-kit: {} is not a folder", cli.root.display());
         std::process::exit(2);
     }
-    let report = run(&cli.root);
+    let mut report = run(&cli.root);
+    report
+        .findings
+        .retain(|f| rank(f.severity) >= rank(&cli.min_severity));
     if cli.json {
         println!(
             "{}",
@@ -536,5 +551,17 @@ mod hardening {
         fs::create_dir_all(root.join("proc/sys/kernel")).unwrap();
         fs::write(root.join("proc/sys/kernel/randomize_va_space"), "0\n").unwrap();
         assert_eq!(kernel_audit(&root).len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod severity_order {
+    use super::*;
+
+    #[test]
+    fn higher_severities_rank_higher() {
+        assert!(rank("high") > rank("medium"));
+        assert!(rank("medium") > rank("low"));
+        assert!(rank("low") > rank("info"));
     }
 }
