@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Root login by key only (`prohibit-password`) is now low, not high.
 - SSH drop-in files, `Key=value` and first-value-wins are handled as sshd does
 - A umask written as 0022 is found
 - Loose reverse-path filtering (2) is no longer reported as off

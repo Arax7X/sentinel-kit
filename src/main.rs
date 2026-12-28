@@ -94,9 +94,11 @@ fn ssh_audit(root: &Path) -> Vec<Finding> {
                 "yes" | "prohibit-password" | "without-password"
             )
         {
+            // Key-only root login, the OpenSSH default, is far weaker a risk than a password.
+            let severity = if value == "yes" { "high" } else { "low" };
             findings.push(Finding {
                 category: "ssh",
-                severity: "high",
+                severity,
                 check: "root SSH login policy".into(),
                 evidence: format!("PermitRootLogin {value}"),
                 recommendation: "Disable direct root login and require an administrator account with MFA or hardware-backed authentication.".into(),
@@ -563,5 +565,21 @@ mod severity_order {
         assert!(rank("high") > rank("medium"));
         assert!(rank("medium") > rank("low"));
         assert!(rank("low") > rank("info"));
+    }
+}
+
+#[cfg(test)]
+mod key_only_root {
+    use super::*;
+
+    #[test]
+    fn key_only_root_login_is_low() {
+        let root = std::env::temp_dir().join(format!("sk-keyroot-{}", std::process::id()));
+        fs::create_dir_all(root.join("etc/ssh")).unwrap();
+        for (value, severity) in [("yes", "high"), ("prohibit-password", "low")] {
+            let text = format!("PermitRootLogin {value}\n");
+            fs::write(root.join("etc/ssh/sshd_config"), text).unwrap();
+            assert_eq!(ssh_audit(&root)[0].severity, severity);
+        }
     }
 }
