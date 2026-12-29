@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A lower-case `include` and quoted values in the SSH settings are read, so risky logins are not missed.
 - A `Match` block in an SSH drop-in file no longer hides the settings in the files after it.
 - Reverse-path filtering set on each interface (Fedora, Arch) is no longer reported as off.
 - Files that could not be read are listed instead of passing silently.

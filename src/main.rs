@@ -91,7 +91,12 @@ fn ssh_audit(root: &Path) -> Vec<Finding> {
         .collect();
     drop_ins.sort();
     let mut files = Vec::new();
-    if main.lines().any(|l| l.trim_start().starts_with("Include ")) {
+    // Like every sshd keyword, "Include" can be written in any case.
+    let includes = main.lines().any(|line| {
+        let key = line.split_whitespace().next();
+        key.is_some_and(|key| key.eq_ignore_ascii_case("include"))
+    });
+    if includes {
         files.extend(
             drop_ins
                 .into_iter()
@@ -117,7 +122,9 @@ fn ssh_audit(root: &Path) -> Vec<Finding> {
             .split(|c: char| c.is_whitespace() || c == '=')
             .filter(|part| !part.is_empty());
         let key = parts.next().unwrap_or_default().to_ascii_lowercase();
-        let value = parts.next().unwrap_or_default().to_ascii_lowercase();
+        // sshd accepts a quoted value, as in PermitRootLogin "yes".
+        let value = parts.next().unwrap_or_default().trim_matches('"');
+        let value = value.to_ascii_lowercase();
         if !seen.insert(key.clone()) {
             continue;
         }
@@ -743,5 +750,30 @@ mod not_checked {
         // A folder where a file belongs cannot be read, even by root.
         fs::create_dir_all(root.join("etc/shadow")).unwrap();
         assert_eq!(run(&root).not_checked, ["etc/shadow"]);
+    }
+}
+
+#[cfg(test)]
+mod sshd_spelling {
+    use super::*;
+
+    #[test]
+    fn lower_case_include_and_quoted_values_are_read() {
+        let root = std::env::temp_dir().join(format!("sk-spell-{}", std::process::id()));
+        fs::create_dir_all(root.join("etc/ssh/sshd_config.d")).unwrap();
+        fs::write(
+            root.join("etc/ssh/sshd_config"),
+            "include sshd_config.d/*.conf\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("etc/ssh/sshd_config.d/a.conf"),
+            "PermitRootLogin \"yes\"\n",
+        )
+        .unwrap();
+        let found = ssh_audit(&root);
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].severity, "high");
     }
 }
