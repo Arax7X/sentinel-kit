@@ -56,3 +56,7 @@ sentinel-kit --root /mnt/image --fail-under 80
 Listening ports that only the machine itself can reach are marked `local only`.
 
 Files that could not be read are named under the score, because their checks did not happen. Use `sudo` for a full report.
+
+## Markdown report
+
+`sentinel-kit --markdown > audit.md` writes the findings as a table for a ticket or an audit note.

@@ -10,6 +10,9 @@ use std::path::{Path, PathBuf};
 struct Cli {
     #[arg(long)]
     json: bool,
+    /// Print a table for a ticket or an audit note
+    #[arg(long, conflicts_with = "json")]
+    markdown: bool,
     /// Audit the files under this folder instead of the running system.
     #[arg(long, default_value = "/")]
     root: PathBuf,
@@ -437,6 +440,40 @@ fn run(root: &Path) -> Report {
     }
 }
 
+fn markdown(report: &Report) -> String {
+    let cell = |s: &str| {
+        let line: String = s
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        line.replace('|', "\\|")
+    };
+    let mut out = format!(
+        "**{}**: security score {}/100\n",
+        cell(&report.host),
+        report.score
+    );
+    if !report.not_checked.is_empty() {
+        out.push_str(&format!(
+            "\nNot checked, could not read: {}\n",
+            cell(&report.not_checked.join(", "))
+        ));
+    }
+    if !report.findings.is_empty() {
+        out.push_str("\n| Severity | Check | Evidence | What to do |\n|---|---|---|---|\n");
+    }
+    for f in &report.findings {
+        out.push_str(&format!(
+            "| {} | {} | {} | {} |\n",
+            f.severity,
+            cell(&f.check),
+            cell(&f.evidence),
+            cell(&f.recommendation)
+        ));
+    }
+    out
+}
+
 fn main() {
     let cli = Cli::parse();
     if !cli.root.is_dir() {
@@ -447,7 +484,9 @@ fn main() {
     report
         .findings
         .retain(|f| rank(f.severity) >= rank(&cli.min_severity));
-    if cli.json {
+    if cli.markdown {
+        print!("{}", markdown(&report));
+    } else if cli.json {
         println!(
             "{}",
             serde_json::to_string_pretty(&report).unwrap_or_default()
@@ -775,5 +814,30 @@ mod sshd_spelling {
         fs::remove_dir_all(&root).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].severity, "high");
+    }
+}
+
+#[cfg(test)]
+mod markdown_report {
+    use super::*;
+
+    #[test]
+    fn cells_cannot_break_the_table() {
+        let report = Report {
+            host: "web|1".into(),
+            score: 90,
+            findings: vec![Finding {
+                category: "test",
+                severity: "low",
+                check: "check".into(),
+                evidence: "a\nb|c".into(),
+                recommendation: "fix".into(),
+            }],
+            summary: BTreeMap::new(),
+            not_checked: Vec::new(),
+        };
+        let text = markdown(&report);
+        assert!(text.starts_with("**web\\|1**: security score 90/100"));
+        assert!(text.contains("| low | check | a b\\|c | fix |"), "{text}");
     }
 }
