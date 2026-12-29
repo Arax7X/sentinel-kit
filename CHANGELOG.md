@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A `Match` block in an SSH drop-in file no longer hides the settings in the files after it.
+- Reverse-path filtering set on each interface (Fedora, Arch) is no longer reported as off.
+- Files that could not be read are listed instead of passing silently.
 - Ports that only accept connections from the same machine are marked `local only`.
 - With `--root`, the report names the audited system from its `/etc/hostname`.
 - Root login by key only (`prohibit-password`) is now low, not high.

@@ -36,6 +36,8 @@ struct Report {
     score: u32,
     findings: Vec<Finding>,
     summary: BTreeMap<&'static str, usize>,
+    /// Files that exist but could not be read, so their checks did not happen.
+    not_checked: Vec<String>,
 }
 
 /// The audited system's own name, or the folder's name when it has none.
@@ -48,6 +50,29 @@ fn host_name(root: &Path) -> String {
         .and_then(|name| name.to_str())
         .unwrap_or("unknown")
         .to_string()
+}
+
+fn unreadable(root: &Path) -> Vec<String> {
+    let mut files: Vec<String> = [
+        "etc/ssh/sshd_config",
+        "etc/passwd",
+        "etc/shadow",
+        "etc/login.defs",
+    ]
+    .map(String::from)
+    .to_vec();
+    if let Ok(entries) = fs::read_dir(root.join("etc/ssh/sshd_config.d")) {
+        files.extend(entries.flatten().filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            name.ends_with(".conf")
+                .then(|| format!("etc/ssh/sshd_config.d/{name}"))
+        }));
+    }
+    files.retain(|file| {
+        fs::read(root.join(file)).is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound)
+    });
+    files.sort();
+    files
 }
 
 fn ssh_audit(root: &Path) -> Vec<Finding> {
@@ -401,6 +426,7 @@ fn run(root: &Path) -> Report {
         score: score(&findings),
         findings,
         summary,
+        not_checked: unreadable(root),
     }
 }
 
@@ -423,6 +449,12 @@ fn main() {
         println!("SentinelKit local posture report");
         println!("Host: {}", report.host);
         println!("Security score: {}/100", report.score);
+        if !report.not_checked.is_empty() {
+            println!(
+                "Not checked, could not read: {} (try sudo)",
+                report.not_checked.join(", ")
+            );
+        }
         for finding in &report.findings {
             println!(
                 "[{}] {} — {}",
@@ -698,5 +730,18 @@ mod rp_filter_per_interface {
         assert!(kernel_audit(&root).is_empty());
         fs::write(conf.join("eth0/rp_filter"), "0").unwrap();
         assert!(kernel_audit(&root)[0].evidence.ends_with("(on eth0)"));
+    }
+}
+
+#[cfg(test)]
+mod not_checked {
+    use super::*;
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_named() {
+        let root = std::env::temp_dir().join(format!("sk-unread-{}", std::process::id()));
+        // A folder where a file belongs cannot be read, even by root.
+        fs::create_dir_all(root.join("etc/shadow")).unwrap();
+        assert_eq!(run(&root).not_checked, ["etc/shadow"]);
     }
 }
