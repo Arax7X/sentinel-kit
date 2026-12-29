@@ -65,30 +65,33 @@ fn ssh_audit(root: &Path) -> Vec<Finding> {
         .filter(|path| path.extension().is_some_and(|e| e == "conf"))
         .collect();
     drop_ins.sort();
-    let mut contents = String::new();
+    let mut files = Vec::new();
     if main.lines().any(|l| l.trim_start().starts_with("Include ")) {
-        for file in drop_ins {
-            contents.push_str(&fs::read_to_string(file).unwrap_or_default());
-            contents.push('\n');
-        }
+        files.extend(
+            drop_ins
+                .into_iter()
+                .filter_map(|file| fs::read_to_string(file).ok()),
+        );
     }
-    contents.push_str(&main);
+    files.push(main);
     let mut seen = std::collections::HashSet::new();
+    // A Match block ends with the file it is written in, so each file is cut on its own.
+    let lines = files.iter().flat_map(|file| {
+        file.lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .take_while(|line| {
+                let key = line.split(|c: char| c.is_whitespace() || c == '=').next();
+                !key.is_some_and(|key| key.eq_ignore_ascii_case("match"))
+            })
+    });
 
-    for line in contents
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-    {
+    for line in lines {
         // "Key value" and "Key=value" are both allowed.
         let mut parts = line
             .split(|c: char| c.is_whitespace() || c == '=')
             .filter(|part| !part.is_empty());
         let key = parts.next().unwrap_or_default().to_ascii_lowercase();
-        // Settings under Match only apply to some connections.
-        if key == "match" {
-            break;
-        }
         let value = parts.next().unwrap_or_default().to_ascii_lowercase();
         if !seen.insert(key.clone()) {
             continue;
@@ -623,5 +626,28 @@ mod local_only {
             "header\n0: 0100007F:1538 0:0 0A\n1: 00000000:0016 0:0 0A\n2: 0100007F:0016 0:0 0A\n";
         fs::write(root.join("proc/net/tcp"), text).unwrap();
         assert_eq!(listening_ports(&root), ["22", "5432 (local only)"]);
+    }
+}
+
+#[cfg(test)]
+mod match_in_drop_in {
+    use super::*;
+
+    #[test]
+    fn a_match_block_does_not_hide_the_main_file() {
+        let root = std::env::temp_dir().join(format!("sk-match-{}", std::process::id()));
+        fs::create_dir_all(root.join("etc/ssh/sshd_config.d")).unwrap();
+        fs::write(
+            root.join("etc/ssh/sshd_config"),
+            "Include /etc/ssh/sshd_config.d/*.conf\nPermitRootLogin yes\nMatch User a\nPasswordAuthentication yes\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("etc/ssh/sshd_config.d/sftp.conf"),
+            "Match Group sftp\n  PermitRootLogin no\n",
+        )
+        .unwrap();
+        let found: Vec<_> = ssh_audit(&root).into_iter().map(|f| f.evidence).collect();
+        assert_eq!(found, ["PermitRootLogin yes"]);
     }
 }
