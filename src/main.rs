@@ -134,6 +134,29 @@ fn ssh_audit(root: &Path) -> Vec<Finding> {
     findings
 }
 
+/// The kernel filters an interface with the higher of its own rp_filter and the `all`
+/// one. systemd-based systems set only the interfaces, leaving `all` at 0.
+fn unfiltered_interfaces(root: &Path) -> Option<Vec<String>> {
+    let conf = root.join("proc/sys/net/ipv4/conf");
+    let value = |name: &str| fs::read_to_string(conf.join(name).join("rp_filter"));
+    let mut interfaces = Vec::new();
+    let mut off = Vec::new();
+    for entry in fs::read_dir(&conf).ok()?.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if ["all", "default", "lo"].contains(&name.as_str()) {
+            continue;
+        }
+        if let Ok(own) = value(&name) {
+            if own.trim() == "0" {
+                off.push(name.clone());
+            }
+            interfaces.push(name);
+        }
+    }
+    off.sort();
+    (!interfaces.is_empty()).then_some(off)
+}
+
 fn kernel_audit(root: &Path) -> Vec<Finding> {
     let mut findings = Vec::new();
     // Settings where a specific value is the hardened one.
@@ -187,12 +210,20 @@ fn kernel_audit(root: &Path) -> Vec<Finding> {
             "net/ipv4/conf/all/rp_filter" => value != "1" && value != "2",
             _ => value == "1",
         };
+        let mut evidence = format!("{evidence}: {value}");
+        let mut unsafe_value = unsafe_value;
+        if relative == "net/ipv4/conf/all/rp_filter" && unsafe_value {
+            if let Some(off) = unfiltered_interfaces(root) {
+                unsafe_value = !off.is_empty();
+                evidence = format!("{evidence} (on {})", off.join(", "));
+            }
+        }
         if unsafe_value {
             findings.push(Finding {
                 category: "kernel",
                 severity: if relative == "net/ipv4/conf/all/rp_filter" { "medium" } else { "low" },
                 check: label.into(),
-                evidence: format!("{evidence}: {value}"),
+                evidence,
                 recommendation: "Review this sysctl against the host role and apply a documented, persistent configuration.".into(),
             });
         }
@@ -649,5 +680,23 @@ mod match_in_drop_in {
         .unwrap();
         let found: Vec<_> = ssh_audit(&root).into_iter().map(|f| f.evidence).collect();
         assert_eq!(found, ["PermitRootLogin yes"]);
+    }
+}
+
+#[cfg(test)]
+mod rp_filter_per_interface {
+    use super::*;
+
+    #[test]
+    fn interfaces_that_filter_make_up_for_all_being_off() {
+        let root = std::env::temp_dir().join(format!("sk-rpif-{}", std::process::id()));
+        let conf = root.join("proc/sys/net/ipv4/conf");
+        for (name, value) in [("all", "0"), ("default", "2"), ("lo", "0"), ("eth0", "2")] {
+            fs::create_dir_all(conf.join(name)).unwrap();
+            fs::write(conf.join(name).join("rp_filter"), value).unwrap();
+        }
+        assert!(kernel_audit(&root).is_empty());
+        fs::write(conf.join("eth0/rp_filter"), "0").unwrap();
+        assert!(kernel_audit(&root)[0].evidence.ends_with("(on eth0)"));
     }
 }
