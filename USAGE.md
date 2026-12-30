@@ -60,3 +60,15 @@ Files that could not be read are named under the score, because their checks did
 ## Markdown report
 
 `sentinel-kit --markdown > audit.md` writes the findings as a table for a ticket or an audit note.
+
+## Changes since last time
+
+```sh
+sentinel-kit --json > baseline.json
+sentinel-kit --baseline baseline.json --fail-on-new
+```
+
+`--baseline` marks findings that are `NEW` and lists the ones that are fixed. `--fail-on-new` exits
+with status 1 when a listed finding is new, so a scheduled job only complains about changes. A changed
+list of listening ports counts as new; add `--min-severity low` to leave that out. Save the baseline
+without `--min-severity`. Nothing is called fixed while a file could not be read.

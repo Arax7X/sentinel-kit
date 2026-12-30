@@ -22,6 +22,12 @@ struct Cli {
     /// Only list findings at this severity or higher. The score counts all of them.
     #[arg(long, value_parser = ["high", "medium", "low", "info"], default_value = "info")]
     min_severity: String,
+    /// Mark what is new and what is fixed since an earlier --json report
+    #[arg(long, value_name = "FILE")]
+    baseline: Option<PathBuf>,
+    /// Exit with status 1 when a listed finding is not in the baseline
+    #[arg(long, requires = "baseline")]
+    fail_on_new: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -31,6 +37,9 @@ struct Finding {
     check: String,
     evidence: String,
     recommendation: String,
+    /// Whether the baseline lacked it. Left out when there is no baseline.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    new: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -41,6 +50,51 @@ struct Report {
     summary: BTreeMap<&'static str, usize>,
     /// Files that exist but could not be read, so their checks did not happen.
     not_checked: Vec<String>,
+    /// Findings of the baseline that are gone.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    fixed: Vec<Fixed>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+struct Fixed {
+    severity: String,
+    check: String,
+    evidence: String,
+}
+
+/// The findings of a report saved with --json.
+fn read_baseline(path: &Path) -> Result<Vec<Fixed>, String> {
+    let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let report: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let findings = report["findings"]
+        .as_array()
+        .ok_or("it is not a report saved with --json")?;
+    findings
+        .iter()
+        .map(|finding| {
+            let text = |key: &str| finding[key].as_str().map(String::from);
+            Some(Fixed {
+                severity: text("severity")?,
+                check: text("check")?,
+                evidence: text("evidence")?,
+            })
+        })
+        .collect::<Option<_>>()
+        .ok_or_else(|| "it is not a report saved with --json".into())
+}
+
+fn compare(report: &mut Report, baseline: Vec<Fixed>) {
+    let same = |f: &Finding, old: &Fixed| f.check == old.check && f.evidence == old.evidence;
+    for finding in &mut report.findings {
+        finding.new = Some(!baseline.iter().any(|old| same(finding, old)));
+    }
+    // A check whose file could not be read did not happen, so nothing is known to be fixed.
+    if report.not_checked.is_empty() {
+        report.fixed = baseline
+            .into_iter()
+            .filter(|old| !report.findings.iter().any(|f| same(f, old)))
+            .collect();
+    }
 }
 
 /// The audited system's own name, or the folder's name when it has none.
@@ -162,6 +216,7 @@ fn ssh_audit(root: &Path) -> Vec<Finding> {
                 check: "root SSH login policy".into(),
                 evidence: format!("PermitRootLogin {value}"),
                 recommendation: "Disable direct root login and require an administrator account with MFA or hardware-backed authentication.".into(),
+                new: None,
             });
         }
         if key == "permitemptypasswords" && value == "yes" {
@@ -171,6 +226,7 @@ fn ssh_audit(root: &Path) -> Vec<Finding> {
                 check: "empty SSH passwords".into(),
                 evidence: "PermitEmptyPasswords yes".into(),
                 recommendation: "Set PermitEmptyPasswords no.".into(),
+                new: None,
             });
         }
         if key == "passwordauthentication" && value == "yes" {
@@ -193,6 +249,7 @@ fn password_login(evidence: &str) -> Finding {
         check: "password authentication".into(),
         evidence: evidence.into(),
         recommendation: "Prefer SSH key or certificate authentication and disable password login when operationally safe.".into(),
+        new: None,
     }
 }
 
@@ -241,6 +298,7 @@ fn kernel_audit(root: &Path) -> Vec<Finding> {
                 check: label.into(),
                 evidence: format!("{relative} is {}, expected {wanted}", value.trim()),
                 recommendation: "Set the expected value in /etc/sysctl.d and reload.".into(),
+                new: None,
             });
         }
     }
@@ -287,6 +345,7 @@ fn kernel_audit(root: &Path) -> Vec<Finding> {
                 check: label.into(),
                 evidence,
                 recommendation: "Review this sysctl against the host role and apply a documented, persistent configuration.".into(),
+                new: None,
             });
         }
     }
@@ -313,6 +372,7 @@ fn account_audit(root: &Path) -> Vec<Finding> {
                 evidence: format!("{} has UID 0", fields[0]),
                 recommendation: "Remove duplicate privileges or assign a unique, non-zero UID."
                     .into(),
+                new: None,
             });
         }
     }
@@ -334,6 +394,7 @@ fn password_audit(root: &Path) -> Vec<Finding> {
                 check: "empty password".into(),
                 evidence: format!("{name} has no password"),
                 recommendation: "Set a password or lock the account with passwd -l.".into(),
+                new: None,
             })
         })
         .collect()
@@ -363,6 +424,7 @@ fn file_audit(root: &Path) -> Vec<Finding> {
                     check: "default login umask".into(),
                     evidence: format!("UMASK {value}"),
                     recommendation: "Review whether a stricter, service-aware umask is appropriate for this host.".into(),
+                    new: None,
                 });
             }
         }
@@ -451,6 +513,7 @@ fn run(root: &Path) -> Report {
             check: "TCP listeners observed".into(),
             evidence: format!("Listening ports: {}", listening.join(", ")),
             recommendation: "Review each listener for an approved service, bind address, and documented exposure.".into(),
+            new: None,
         });
     }
 
@@ -464,6 +527,7 @@ fn run(root: &Path) -> Report {
         findings,
         summary,
         not_checked: unreadable(root),
+        fixed: Vec::new(),
     }
 }
 
@@ -490,13 +554,20 @@ fn markdown(report: &Report) -> String {
         out.push_str("\n| Severity | Check | Evidence | What to do |\n|---|---|---|---|\n");
     }
     for f in &report.findings {
+        let new = if f.new == Some(true) { "new: " } else { "" };
         out.push_str(&format!(
-            "| {} | {} | {} | {} |\n",
+            "| {} | {new}{} | {} | {} |\n",
             f.severity,
             cell(&f.check),
             cell(&f.evidence),
             cell(&f.recommendation)
         ));
+    }
+    if !report.fixed.is_empty() {
+        out.push_str("\nFixed since the baseline:\n\n");
+        for f in &report.fixed {
+            out.push_str(&format!("- {}: {}\n", cell(&f.check), cell(&f.evidence)));
+        }
     }
     out
 }
@@ -507,10 +578,22 @@ fn main() {
         eprintln!("sentinel-kit: {} is not a folder", cli.root.display());
         std::process::exit(2);
     }
+    let baseline = cli.baseline.as_deref().map(|path| {
+        read_baseline(path).unwrap_or_else(|e| {
+            eprintln!("sentinel-kit: cannot use {}: {e}", path.display());
+            std::process::exit(2);
+        })
+    });
     let mut report = run(&cli.root);
+    if let Some(baseline) = baseline {
+        compare(&mut report, baseline);
+    }
     report
         .findings
         .retain(|f| rank(f.severity) >= rank(&cli.min_severity));
+    report
+        .fixed
+        .retain(|f| rank(&f.severity) >= rank(&cli.min_severity));
     if cli.markdown {
         print!("{}", markdown(&report));
     } else if cli.json {
@@ -529,14 +612,25 @@ fn main() {
             );
         }
         for finding in &report.findings {
+            let new = if finding.new == Some(true) {
+                "NEW "
+            } else {
+                ""
+            };
             println!(
-                "[{}] {} — {}",
+                "{new}[{}] {} — {}",
                 finding.severity, finding.check, finding.evidence
             );
             println!("  Recommendation: {}", finding.recommendation);
         }
+        for old in &report.fixed {
+            println!("Fixed since the baseline: {} — {}", old.check, old.evidence);
+        }
     }
     if cli.fail_under.is_some_and(|minimum| report.score < minimum) {
+        std::process::exit(1);
+    }
+    if cli.fail_on_new && report.findings.iter().any(|f| f.new == Some(true)) {
         std::process::exit(1);
     }
 }
@@ -554,6 +648,7 @@ mod tests {
                 check: "test".into(),
                 evidence: "test".into(),
                 recommendation: "test".into(),
+                new: None,
             };
             20
         ];
@@ -859,9 +954,11 @@ mod markdown_report {
                 check: "check".into(),
                 evidence: "a\nb|c".into(),
                 recommendation: "fix".into(),
+                new: None,
             }],
             summary: BTreeMap::new(),
             not_checked: Vec::new(),
+            fixed: Vec::new(),
         };
         let text = markdown(&report);
         assert!(text.starts_with("**web\\|1**: security score 90/100"));
@@ -909,6 +1006,53 @@ mod password_default {
         // A file included from elsewhere might switch it off, so nothing is claimed.
         fs::write(&config, "Include /etc/ssh/local.conf\n").unwrap();
         assert!(ssh_audit(&root).is_empty());
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod baseline {
+    use super::*;
+
+    #[test]
+    fn new_and_fixed_findings_are_told_apart() {
+        let root = std::env::temp_dir().join(format!("sk-base-{}", std::process::id()));
+        fs::create_dir_all(root.join("etc/ssh")).unwrap();
+        let config = root.join("etc/ssh/sshd_config");
+        fs::write(&config, "PermitRootLogin yes\nPasswordAuthentication yes\n").unwrap();
+        let saved = root.join("before.json");
+        fs::write(&saved, serde_json::to_string(&run(&root)).unwrap()).unwrap();
+
+        fs::write(
+            &config,
+            "PermitEmptyPasswords yes\nPasswordAuthentication yes\n",
+        )
+        .unwrap();
+        let mut report = run(&root);
+        compare(&mut report, read_baseline(&saved).unwrap());
+        let new: Vec<_> = report
+            .findings
+            .iter()
+            .map(|f| (f.check.as_str(), f.new))
+            .collect();
+        assert_eq!(
+            new,
+            [
+                ("empty SSH passwords", Some(true)),
+                ("password authentication", Some(false))
+            ]
+        );
+        assert_eq!(report.fixed.len(), 1);
+        assert_eq!(report.fixed[0].check, "root SSH login policy");
+
+        // A file that cannot be read proves nothing was fixed.
+        fs::create_dir_all(root.join("etc/shadow")).unwrap();
+        let mut report = run(&root);
+        compare(&mut report, read_baseline(&saved).unwrap());
+        assert!(report.fixed.is_empty());
+
+        fs::write(&saved, "{}").unwrap();
+        assert!(read_baseline(&saved).is_err());
         fs::remove_dir_all(&root).unwrap();
     }
 }
