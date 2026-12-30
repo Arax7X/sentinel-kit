@@ -78,6 +78,17 @@ fn unreadable(root: &Path) -> Vec<String> {
     files
 }
 
+/// The lines of one sshd file that apply to everyone: those before any Match block.
+fn global_lines(file: &str) -> impl Iterator<Item = &str> {
+    file.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .take_while(|line| {
+            let key = line.split(|c: char| c.is_whitespace() || c == '=').next();
+            !key.is_some_and(|key| key.eq_ignore_ascii_case("match"))
+        })
+}
+
 fn ssh_audit(root: &Path) -> Vec<Finding> {
     let mut findings = Vec::new();
     let path = root.join("etc/ssh/sshd_config");
@@ -93,31 +104,25 @@ fn ssh_audit(root: &Path) -> Vec<Finding> {
         .filter(|path| path.extension().is_some_and(|e| e == "conf"))
         .collect();
     drop_ins.sort();
-    let mut files = Vec::new();
-    // Like every sshd keyword, "Include" can be written in any case.
-    let includes = main.lines().any(|line| {
-        let key = line.split_whitespace().next();
-        key.is_some_and(|key| key.eq_ignore_ascii_case("include"))
-    });
-    if includes {
-        files.extend(
-            drop_ins
-                .into_iter()
-                .filter_map(|file| fs::read_to_string(file).ok()),
-        );
-    }
-    files.push(main);
+    let drop_ins: Vec<String> = drop_ins
+        .into_iter()
+        .filter_map(|file| fs::read_to_string(file).ok())
+        .collect();
     let mut seen = std::collections::HashSet::new();
-    // A Match block ends with the file it is written in, so each file is cut on its own.
-    let lines = files.iter().flat_map(|file| {
-        file.lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty() && !line.starts_with('#'))
-            .take_while(|line| {
-                let key = line.split(|c: char| c.is_whitespace() || c == '=').next();
-                !key.is_some_and(|key| key.eq_ignore_ascii_case("match"))
-            })
-    });
+    let mut lines = Vec::new();
+    let mut included = false;
+    for line in global_lines(&main) {
+        // Like every sshd keyword, "Include" can be written in any case. The drop-in
+        // files count from where it is written, so lines above it win over them.
+        let key = line.split_whitespace().next().unwrap_or_default();
+        if !key.eq_ignore_ascii_case("include") {
+            lines.push(line);
+        } else if !included {
+            included = true;
+            // A Match block ends with the file it is written in, so each is cut on its own.
+            lines.extend(drop_ins.iter().flat_map(|file| global_lines(file)));
+        }
+    }
 
     for line in lines {
         // "Key value" and "Key=value" are both allowed.
@@ -839,5 +844,29 @@ mod markdown_report {
         let text = markdown(&report);
         assert!(text.starts_with("**web\\|1**: security score 90/100"));
         assert!(text.contains("| low | check | a b\\|c | fix |"), "{text}");
+    }
+}
+
+#[cfg(test)]
+mod include_position {
+    use super::*;
+
+    #[test]
+    fn a_line_above_include_wins_over_the_drop_ins() {
+        let root = std::env::temp_dir().join(format!("sk-incpos-{}", std::process::id()));
+        fs::create_dir_all(root.join("etc/ssh/sshd_config.d")).unwrap();
+        fs::write(
+            root.join("etc/ssh/sshd_config"),
+            "PasswordAuthentication no\nInclude /etc/ssh/sshd_config.d/*.conf\nPermitRootLogin yes\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("etc/ssh/sshd_config.d/50-cloud-init.conf"),
+            "PasswordAuthentication yes\nPermitRootLogin no\n",
+        )
+        .unwrap();
+        let found = ssh_audit(&root);
+        fs::remove_dir_all(&root).unwrap();
+        assert!(found.is_empty(), "{found:?}");
     }
 }
