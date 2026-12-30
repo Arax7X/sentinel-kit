@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Password logins left at the sshd default (the setting absent or commented out) are now reported.
 - An SSH setting written above the `Include` line now wins over the drop-in files, as it does for sshd.
 - `--markdown` writes the report as a table.
 - A lower-case `include` and quoted values in the SSH settings are read, so risky logins are not missed.

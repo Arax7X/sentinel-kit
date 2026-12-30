@@ -104,9 +104,21 @@ fn ssh_audit(root: &Path) -> Vec<Finding> {
         .filter(|path| path.extension().is_some_and(|e| e == "conf"))
         .collect();
     drop_ins.sort();
+    // An unreadable file, or one included from elsewhere, may hold any setting.
+    let mut all_read = global_lines(&main).all(|line| {
+        let mut words = line.split_whitespace();
+        let include = words
+            .next()
+            .is_some_and(|k| k.eq_ignore_ascii_case("include"));
+        !include || words.all(|target| target.contains("sshd_config.d/"))
+    });
     let drop_ins: Vec<String> = drop_ins
         .into_iter()
-        .filter_map(|file| fs::read_to_string(file).ok())
+        .filter_map(|file| {
+            let text = fs::read_to_string(file).ok();
+            all_read &= text.is_some();
+            text
+        })
         .collect();
     let mut seen = std::collections::HashSet::new();
     let mut lines = Vec::new();
@@ -162,16 +174,26 @@ fn ssh_audit(root: &Path) -> Vec<Finding> {
             });
         }
         if key == "passwordauthentication" && value == "yes" {
-            findings.push(Finding {
-                category: "ssh",
-                severity: "medium",
-                check: "password authentication".into(),
-                evidence: "PasswordAuthentication yes".into(),
-                recommendation: "Prefer SSH key or certificate authentication and disable password login when operationally safe.".into(),
-            });
+            findings.push(password_login("PasswordAuthentication yes"));
         }
     }
+    // Leaving the line out, or commented out, does not switch password logins off.
+    if all_read && !seen.contains("passwordauthentication") {
+        findings.push(password_login(
+            "PasswordAuthentication not set (default yes)",
+        ));
+    }
     findings
+}
+
+fn password_login(evidence: &str) -> Finding {
+    Finding {
+        category: "ssh",
+        severity: "medium",
+        check: "password authentication".into(),
+        evidence: evidence.into(),
+        recommendation: "Prefer SSH key or certificate authentication and disable password login when operationally safe.".into(),
+    }
 }
 
 /// The kernel filters an interface with the higher of its own rp_filter and the `all`
@@ -753,7 +775,7 @@ mod match_in_drop_in {
         fs::create_dir_all(root.join("etc/ssh/sshd_config.d")).unwrap();
         fs::write(
             root.join("etc/ssh/sshd_config"),
-            "Include /etc/ssh/sshd_config.d/*.conf\nPermitRootLogin yes\nMatch User a\nPasswordAuthentication yes\n",
+            "Include /etc/ssh/sshd_config.d/*.conf\nPermitRootLogin yes\nPasswordAuthentication no\nMatch User a\nPasswordAuthentication yes\n",
         )
         .unwrap();
         fs::write(
@@ -807,7 +829,7 @@ mod sshd_spelling {
         fs::create_dir_all(root.join("etc/ssh/sshd_config.d")).unwrap();
         fs::write(
             root.join("etc/ssh/sshd_config"),
-            "include sshd_config.d/*.conf\n",
+            "include sshd_config.d/*.conf\nPasswordAuthentication no\n",
         )
         .unwrap();
         fs::write(
@@ -868,5 +890,25 @@ mod include_position {
         let found = ssh_audit(&root);
         fs::remove_dir_all(&root).unwrap();
         assert!(found.is_empty(), "{found:?}");
+    }
+}
+
+#[cfg(test)]
+mod password_default {
+    use super::*;
+
+    #[test]
+    fn a_commented_out_setting_still_allows_passwords() {
+        let root = std::env::temp_dir().join(format!("sk-pwdefault-{}", std::process::id()));
+        fs::create_dir_all(root.join("etc/ssh")).unwrap();
+        let config = root.join("etc/ssh/sshd_config");
+        fs::write(&config, "#PasswordAuthentication yes\n").unwrap();
+        let found = ssh_audit(&root);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].evidence.ends_with("(default yes)"));
+        // A file included from elsewhere might switch it off, so nothing is claimed.
+        fs::write(&config, "Include /etc/ssh/local.conf\n").unwrap();
+        assert!(ssh_audit(&root).is_empty());
+        fs::remove_dir_all(&root).unwrap();
     }
 }
