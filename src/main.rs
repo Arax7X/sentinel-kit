@@ -125,6 +125,7 @@ fn unreadable(root: &Path) -> Vec<String> {
                 .then(|| format!("etc/ssh/sshd_config.d/{name}"))
         }));
     }
+    files.extend(sudoers_files(root));
     files.retain(|file| {
         fs::read(root.join(file)).is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound)
     });
@@ -400,6 +401,57 @@ fn password_audit(root: &Path) -> Vec<Finding> {
         .collect()
 }
 
+/// The sudoers file and the files sudo reads from sudoers.d.
+fn sudoers_files(root: &Path) -> Vec<String> {
+    let mut files = vec!["etc/sudoers".to_string()];
+    if let Ok(entries) = fs::read_dir(root.join("etc/sudoers.d")) {
+        files.extend(entries.flatten().filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            // sudo skips names with a dot and editor backups ending in ~.
+            (!name.contains('.') && !name.ends_with('~')).then(|| format!("etc/sudoers.d/{name}"))
+        }));
+    }
+    files.sort();
+    files
+}
+
+/// Rules that hand out every command without asking for a password.
+fn sudo_audit(root: &Path) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    for file in sudoers_files(root) {
+        let Ok(contents) = fs::read_to_string(root.join(&file)) else {
+            continue;
+        };
+        // A backslash at the end carries a rule on to the next line.
+        for line in contents.replace("\\\n", " ").lines().map(str::trim) {
+            if line.starts_with('#') {
+                continue;
+            }
+            let anything = line.split("NOPASSWD:").skip(1).any(|commands| {
+                commands.split(',').any(|command| {
+                    command
+                        .rsplit(':')
+                        .next()
+                        .is_some_and(|c| c.trim() == "ALL")
+                })
+            });
+            let never_asks = line.starts_with("Defaults") && line.contains("!authenticate");
+            if anything || never_asks {
+                findings.push(Finding {
+                    category: "privileges",
+                    severity: "high",
+                    check: "sudo without a password".into(),
+                    evidence: format!("{file}: {line}"),
+                    recommendation: "Require a password, or allow only the exact commands needed."
+                        .into(),
+                    new: None,
+                });
+            }
+        }
+    }
+    findings
+}
+
 fn file_audit(root: &Path) -> Vec<Finding> {
     let mut findings = Vec::new();
     let path = root.join("etc/login.defs");
@@ -503,6 +555,7 @@ fn run(root: &Path) -> Report {
     findings.extend(kernel_audit(root));
     findings.extend(account_audit(root));
     findings.extend(password_audit(root));
+    findings.extend(sudo_audit(root));
     findings.extend(file_audit(root));
 
     let listening = listening_ports(root);
@@ -1054,5 +1107,37 @@ mod baseline {
         fs::write(&saved, "{}").unwrap();
         assert!(read_baseline(&saved).is_err());
         fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod sudo {
+    use super::*;
+
+    #[test]
+    fn only_rules_for_every_command_without_a_password_are_reported() {
+        let root = std::env::temp_dir().join(format!("sk-sudo-{}", std::process::id()));
+        fs::create_dir_all(root.join("etc/sudoers.d")).unwrap();
+        fs::write(
+            root.join("etc/sudoers"),
+            "# bob ALL=(ALL) NOPASSWD: ALL\nbob ALL=(ALL) NOPASSWD: /usr/bin/systemctl restart app\n\
+             carl ALL=(ALL) ALL\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("etc/sudoers.d/deploy"),
+            "deploy ALL=(ALL) NOPASSWD: SETENV: ALL\n%dev ALL=(ALL) NOPASSWD: \\\n  ALL\nDefaults !authenticate\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("etc/sudoers.d/old.bak"),
+            "x ALL=(ALL) NOPASSWD: ALL\n",
+        )
+        .unwrap();
+        let found = sudo_audit(&root);
+        assert_eq!(found.len(), 3, "{found:?}");
+        assert!(found
+            .iter()
+            .all(|f| f.evidence.starts_with("etc/sudoers.d/deploy: ")));
     }
 }

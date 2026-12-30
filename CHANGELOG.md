@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Sudo rules that allow every command without a password are reported.
 - `--baseline` marks new and fixed findings since a saved `--json` report, and `--fail-on-new` fails a job on new ones.
 - Password logins left at the sshd default (the setting absent or commented out) are now reported.
 - An SSH setting written above the `Include` line now wins over the drop-in files, as it does for sshd.
