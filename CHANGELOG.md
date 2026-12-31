@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- dmesg_restrict 0 is reported.
 - ptrace_scope 0 is reported.
 - fs.suid_dumpable 1 is reported.
 - CBC and arcfour ciphers are reported.

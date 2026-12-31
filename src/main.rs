@@ -520,6 +520,19 @@ fn kernel_audit(root: &Path) -> Vec<Finding> {
             });
         }
     }
+    if let Ok(value) = fs::read_to_string(root.join("proc/sys/kernel/dmesg_restrict")) {
+        if value.trim() == "0" {
+            findings.push(Finding {
+                category: "kernel",
+                severity: "low",
+                check: "kernel log access".into(),
+                evidence: "Any user can read the kernel log".into(),
+                recommendation: "Set kernel.dmesg_restrict to 1 in /etc/sysctl.d and reload."
+                    .into(),
+                new: None,
+            });
+        }
+    }
     findings
 }
 
@@ -1599,6 +1612,27 @@ mod ptrace {
         assert!(!kernel_audit(&root)
             .iter()
             .any(|f| f.check == "process inspection"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod dmesg {
+    use super::*;
+
+    #[test]
+    fn it_is_reported_only_when_unsafe() {
+        let root = std::env::temp_dir().join(format!("sk-dmesg-{}", std::process::id()));
+        let file = root.join("proc/sys/kernel/dmesg_restrict");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "0\n").unwrap();
+        assert!(kernel_audit(&root)
+            .iter()
+            .any(|f| f.check == "kernel log access"));
+        fs::write(&file, "1\n").unwrap();
+        assert!(!kernel_audit(&root)
+            .iter()
+            .any(|f| f.check == "kernel log access"));
         fs::remove_dir_all(&root).unwrap();
     }
 }
