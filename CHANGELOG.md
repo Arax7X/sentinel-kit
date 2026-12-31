@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- ICMP redirects are judged for each interface: `all` set to 0 no longer hides an interface that still accepts them, and a router that has them off per interface is not reported.
 - Password logins that PAM still allows through keyboard-interactive are reported, although `PasswordAuthentication` is `no`.
 - `NOPASSWD: /bin/ls, PASSWD: ALL` is no longer reported, and `ALL` after a second `(user)` is.
 - A sudo rule followed by a comment, or written for a user ID such as `#1001`, is no longer missed.

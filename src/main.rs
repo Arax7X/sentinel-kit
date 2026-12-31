@@ -342,6 +342,38 @@ fn unfiltered_interfaces(root: &Path) -> Option<Vec<String>> {
     (!interfaces.is_empty()).then_some(off)
 }
 
+/// The interfaces that take ICMP redirects. A router needs both its own setting and
+/// the `all` one to be on; any other machine needs only one of them.
+fn redirected_interfaces(root: &Path) -> Option<Vec<String>> {
+    let conf = root.join("proc/sys/net/ipv4/conf");
+    let on = |name: &str, key: &str| {
+        let value = fs::read_to_string(conf.join(name).join(key));
+        value.ok().map(|v| v.trim() != "0")
+    };
+    let all = on("all", "accept_redirects")?;
+    let mut interfaces = 0;
+    let mut accepting = Vec::new();
+    for entry in fs::read_dir(&conf).ok()?.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if ["all", "default", "lo"].contains(&name.as_str()) {
+            continue;
+        }
+        if let Some(own) = on(&name, "accept_redirects") {
+            interfaces += 1;
+            let takes = if on(&name, "forwarding") == Some(true) {
+                all && own
+            } else {
+                all || own
+            };
+            if takes {
+                accepting.push(name);
+            }
+        }
+    }
+    accepting.sort();
+    (interfaces > 0).then_some(accepting)
+}
+
 fn kernel_audit(root: &Path) -> Vec<Finding> {
     let mut findings = Vec::new();
     // Settings where a specific value is the hardened one.
@@ -406,6 +438,12 @@ fn kernel_audit(root: &Path) -> Vec<Finding> {
             if let Some(off) = unfiltered_interfaces(root) {
                 unsafe_value = !off.is_empty();
                 evidence = format!("{evidence} (on {})", off.join(", "));
+            }
+        }
+        if relative == "net/ipv4/conf/all/accept_redirects" {
+            if let Some(on) = redirected_interfaces(root) {
+                unsafe_value = !on.is_empty();
+                evidence = format!("ICMP redirects are accepted on {}", on.join(", "));
             }
         }
         if unsafe_value {
@@ -1367,5 +1405,32 @@ mod ssh_keyboard_interactive {
             assert!(found(name, &format!("{base}{extra}")).is_empty(), "{name}");
         }
         assert!(found("no-pam", "PasswordAuthentication no\n").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod redirects {
+    use super::*;
+
+    fn found(name: &str, all: &str, own: &str, forwarding: &str) -> usize {
+        let root = std::env::temp_dir().join(format!("sk-redir-{name}-{}", std::process::id()));
+        for (path, value) in [
+            ("all/accept_redirects", all),
+            ("eth0/accept_redirects", own),
+            ("eth0/forwarding", forwarding),
+        ] {
+            let full = root.join("proc/sys/net/ipv4/conf").join(path);
+            fs::create_dir_all(full.parent().unwrap()).unwrap();
+            fs::write(full, value).unwrap();
+        }
+        kernel_audit(&root).len()
+    }
+
+    #[test]
+    fn each_interface_counts() {
+        assert_eq!(found("host-own", "0", "1", "0"), 1);
+        assert_eq!(found("host-off", "0", "0", "0"), 0);
+        assert_eq!(found("router-own-off", "1", "0", "1"), 0);
+        assert_eq!(found("router-on", "1", "1", "1"), 1);
     }
 }
