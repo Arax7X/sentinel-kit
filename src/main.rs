@@ -507,6 +507,19 @@ fn kernel_audit(root: &Path) -> Vec<Finding> {
             });
         }
     }
+    if let Ok(value) = fs::read_to_string(root.join("proc/sys/kernel/yama/ptrace_scope")) {
+        if value.trim() == "0" {
+            findings.push(Finding {
+                category: "kernel",
+                severity: "low",
+                check: "process inspection".into(),
+                evidence: "Any process can inspect others of the same user".into(),
+                recommendation: "Set kernel.yama.ptrace_scope to 1 in /etc/sysctl.d and reload."
+                    .into(),
+                new: None,
+            });
+        }
+    }
     findings
 }
 
@@ -1565,6 +1578,27 @@ mod suid_dump {
         assert!(!kernel_audit(&root)
             .iter()
             .any(|f| f.check == "memory dumps of privileged programs"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod ptrace {
+    use super::*;
+
+    #[test]
+    fn it_is_reported_only_when_unsafe() {
+        let root = std::env::temp_dir().join(format!("sk-ptrace-{}", std::process::id()));
+        let file = root.join("proc/sys/kernel/yama/ptrace_scope");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "0\n").unwrap();
+        assert!(kernel_audit(&root)
+            .iter()
+            .any(|f| f.check == "process inspection"));
+        fs::write(&file, "1\n").unwrap();
+        assert!(!kernel_audit(&root)
+            .iter()
+            .any(|f| f.check == "process inspection"));
         fs::remove_dir_all(&root).unwrap();
     }
 }
