@@ -175,7 +175,8 @@ fn ssh_audit(root: &Path) -> Vec<Finding> {
             text
         })
         .collect();
-    let mut seen = std::collections::HashSet::new();
+    // The first value of each setting, by name.
+    let mut seen = std::collections::HashMap::new();
     let mut lines = Vec::new();
     let mut included = false;
     for line in global_lines(&main) {
@@ -200,9 +201,21 @@ fn ssh_audit(root: &Path) -> Vec<Finding> {
         // sshd accepts a quoted value, as in PermitRootLogin "yes".
         let value = parts.next().unwrap_or_default().trim_matches('"');
         let value = value.to_ascii_lowercase();
-        if !seen.insert(key.clone()) {
+        // The old name of KbdInteractiveAuthentication still sets it.
+        let name = match key.as_str() {
+            "challengeresponseauthentication" => "kbdinteractiveauthentication",
+            name => name,
+        };
+        if seen.contains_key(name) {
             continue;
         }
+        // AuthenticationMethods is a list of lists, so the whole line is kept.
+        let whole = if name == "authenticationmethods" {
+            line.to_ascii_lowercase()
+        } else {
+            value.clone()
+        };
+        seen.insert(name.to_string(), whole);
         if key == "permitrootlogin"
             && matches!(
                 value.as_str(),
@@ -259,10 +272,38 @@ fn ssh_audit(root: &Path) -> Vec<Finding> {
         }
     }
     // Leaving the line out, or commented out, does not switch password logins off.
-    if all_read && !seen.contains("passwordauthentication") {
+    if all_read && !seen.contains_key("passwordauthentication") {
         findings.push(password_login(
             "PasswordAuthentication not set (default yes)",
         ));
+    }
+    // With PAM, keyboard-interactive asks for the password even when
+    // PasswordAuthentication is off.
+    let setting = |name: &str| seen.get(name).map(String::as_str);
+    let key_needed = setting("authenticationmethods").is_some_and(|line| {
+        let lists: Vec<_> = line
+            .split(|c: char| c.is_whitespace() || c == '=')
+            .filter(|part| !part.is_empty())
+            .skip(1)
+            .collect();
+        !lists.is_empty() && lists.iter().all(|list| list.contains("publickey"))
+    });
+    if setting("passwordauthentication") == Some("no")
+        && setting("usepam") == Some("yes")
+        && !key_needed
+    {
+        let evidence = match setting("kbdinteractiveauthentication") {
+            Some("yes") => Some("KbdInteractiveAuthentication yes with UsePAM yes"),
+            None if all_read => {
+                Some("KbdInteractiveAuthentication not set (default yes) with UsePAM yes")
+            }
+            _ => None,
+        };
+        if let Some(evidence) = evidence {
+            let mut finding = password_login(evidence);
+            finding.recommendation = "Set KbdInteractiveAuthentication no; PAM can still ask for a password although PasswordAuthentication is no.".into();
+            findings.push(finding);
+        }
     }
     findings
 }
@@ -1294,5 +1335,37 @@ mod sudo_tags {
         .unwrap();
         let found: Vec<_> = sudo_audit(&root).into_iter().map(|f| f.evidence).collect();
         assert_eq!(found, ["etc/sudoers: b ALL=NOPASSWD: /bin/ls, (root) ALL"]);
+    }
+}
+
+#[cfg(test)]
+mod ssh_keyboard_interactive {
+    use super::*;
+
+    fn found(name: &str, config: &str) -> Vec<String> {
+        let root = std::env::temp_dir().join(format!("sk-kbd-{name}-{}", std::process::id()));
+        fs::create_dir_all(root.join("etc/ssh")).unwrap();
+        fs::write(root.join("etc/ssh/sshd_config"), config).unwrap();
+        ssh_audit(&root).into_iter().map(|f| f.evidence).collect()
+    }
+
+    #[test]
+    fn pam_can_still_ask_for_a_password() {
+        let base = "PasswordAuthentication no\nUsePAM yes\n";
+        assert_eq!(
+            found("default", base),
+            ["KbdInteractiveAuthentication not set (default yes) with UsePAM yes"]
+        );
+        for (name, extra) in [
+            ("off", "KbdInteractiveAuthentication no\n"),
+            ("old-name", "ChallengeResponseAuthentication no\n"),
+            (
+                "key-too",
+                "AuthenticationMethods publickey,keyboard-interactive\n",
+            ),
+        ] {
+            assert!(found(name, &format!("{base}{extra}")).is_empty(), "{name}");
+        }
+        assert!(found("no-pam", "PasswordAuthentication no\n").is_empty());
     }
 }
