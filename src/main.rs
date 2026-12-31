@@ -317,7 +317,10 @@ fn kernel_audit(root: &Path) -> Vec<Finding> {
         let Ok(value) = fs::read_to_string(root.join("proc/sys").join(relative)) else {
             continue;
         };
-        if value.trim() != wanted {
+        // tcp_syncookies 2 sends cookies always, which is protected as well.
+        let fine =
+            value.trim() == wanted || (label == "SYN flood protection" && value.trim() == "2");
+        if !fine {
             findings.push(Finding {
                 category: "kernel",
                 severity: "medium",
@@ -1237,8 +1240,10 @@ mod syn_cookies {
             .iter()
             .any(|f| f.check == "SYN flood protection"));
         // 2 sends cookies all the time, which is also protected.
-        fs::write(folder.join("tcp_syncookies"), "1\n").unwrap();
-        assert!(kernel_audit(&root).is_empty());
+        for safe in ["1\n", "2\n"] {
+            fs::write(folder.join("tcp_syncookies"), safe).unwrap();
+            assert!(kernel_audit(&root).is_empty());
+        }
         fs::remove_dir_all(&root).unwrap();
     }
 }
