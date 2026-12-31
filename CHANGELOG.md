@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- PermitUserEnvironment is reported.
 - Host-based SSH login is reported.
 - Sudo rules that allow every command without a password are reported.
 - `--baseline` marks new and fixed findings since a saved `--json` report, and `--fail-on-new` fails a job on new ones.

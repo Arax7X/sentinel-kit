@@ -242,6 +242,18 @@ fn ssh_audit(root: &Path) -> Vec<Finding> {
                 new: None,
             });
         }
+        if key == "permituserenvironment" && value != "no" {
+            findings.push(Finding {
+                category: "ssh",
+                severity: "medium",
+                check: "user environment over SSH".into(),
+                evidence: format!("PermitUserEnvironment {value}"),
+                recommendation:
+                    "Set PermitUserEnvironment no; users can otherwise change what runs at login."
+                        .into(),
+                new: None,
+            });
+        }
         if key == "passwordauthentication" && value == "yes" {
             findings.push(password_login("PasswordAuthentication yes"));
         }
@@ -1178,6 +1190,34 @@ mod host_login {
         assert!(!ssh_audit(&root)
             .iter()
             .any(|f| f.check == "host-based SSH login"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod user_environment {
+    use super::*;
+
+    #[test]
+    fn it_is_reported_only_when_unsafe() {
+        let root = std::env::temp_dir().join(format!("sk-user_environment-{}", std::process::id()));
+        fs::create_dir_all(root.join("etc/ssh")).unwrap();
+        fs::write(
+            root.join("etc/ssh/sshd_config"),
+            "PermitUserEnvironment yes\n",
+        )
+        .unwrap();
+        assert!(ssh_audit(&root)
+            .iter()
+            .any(|f| f.check == "user environment over SSH"));
+        fs::write(
+            root.join("etc/ssh/sshd_config"),
+            "PermitUserEnvironment no\n",
+        )
+        .unwrap();
+        assert!(!ssh_audit(&root)
+            .iter()
+            .any(|f| f.check == "user environment over SSH"));
         fs::remove_dir_all(&root).unwrap();
     }
 }
