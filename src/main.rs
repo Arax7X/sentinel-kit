@@ -290,6 +290,21 @@ fn ssh_audit(root: &Path) -> Vec<Finding> {
                 new: None,
             });
         }
+        if key == "ciphers"
+            && !value.starts_with('-')
+            && value
+                .split(',')
+                .any(|c| c.contains("cbc") || c.contains("arcfour"))
+        {
+            findings.push(Finding {
+                category: "ssh",
+                severity: "medium",
+                check: "weak SSH ciphers".into(),
+                evidence: format!("Ciphers {value}"),
+                recommendation: "Remove the CBC and arcfour ciphers from the list.".into(),
+                new: None,
+            });
+        }
         if key == "passwordauthentication" && value == "yes" {
             findings.push(password_login("PasswordAuthentication yes"));
         }
@@ -1496,6 +1511,27 @@ mod rhosts {
         assert!(!ssh_audit(&root)
             .iter()
             .any(|f| f.check == "rhosts files over SSH"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod weak_ciphers {
+    use super::*;
+
+    #[test]
+    fn it_is_reported_only_when_unsafe() {
+        let root = std::env::temp_dir().join(format!("sk-weak_ciphers-{}", std::process::id()));
+        let file = root.join("etc/ssh/sshd_config");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "Ciphers aes256-ctr,3des-cbc\n").unwrap();
+        assert!(ssh_audit(&root)
+            .iter()
+            .any(|f| f.check == "weak SSH ciphers"));
+        fs::write(&file, "Ciphers -3des-cbc\n").unwrap();
+        assert!(!ssh_audit(&root)
+            .iter()
+            .any(|f| f.check == "weak SSH ciphers"));
         fs::remove_dir_all(&root).unwrap();
     }
 }
