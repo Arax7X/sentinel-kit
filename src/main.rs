@@ -312,6 +312,7 @@ fn kernel_audit(root: &Path) -> Vec<Finding> {
         ),
         ("fs/protected_symlinks", "1", "symlink protection"),
         ("fs/protected_hardlinks", "1", "hard link protection"),
+        ("net/ipv4/tcp_syncookies", "1", "SYN flood protection"),
     ] {
         let Ok(value) = fs::read_to_string(root.join("proc/sys").join(relative)) else {
             continue;
@@ -1218,6 +1219,26 @@ mod user_environment {
         assert!(!ssh_audit(&root)
             .iter()
             .any(|f| f.check == "user environment over SSH"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod syn_cookies {
+    use super::*;
+
+    #[test]
+    fn switched_off_is_reported() {
+        let root = std::env::temp_dir().join(format!("sk-syn-{}", std::process::id()));
+        let folder = root.join("proc/sys/net/ipv4");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("tcp_syncookies"), "0\n").unwrap();
+        assert!(kernel_audit(&root)
+            .iter()
+            .any(|f| f.check == "SYN flood protection"));
+        // 2 sends cookies all the time, which is also protected.
+        fs::write(folder.join("tcp_syncookies"), "1\n").unwrap();
+        assert!(kernel_audit(&root).is_empty());
         fs::remove_dir_all(&root).unwrap();
     }
 }

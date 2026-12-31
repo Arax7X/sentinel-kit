@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Missing SYN flood protection is reported.
 - PermitUserEnvironment is reported.
 - Host-based SSH login is reported.
 - Sudo rules that allow every command without a password are reported.
