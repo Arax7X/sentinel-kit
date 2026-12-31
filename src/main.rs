@@ -495,6 +495,18 @@ fn kernel_audit(root: &Path) -> Vec<Finding> {
             });
         }
     }
+    if let Ok(value) = fs::read_to_string(root.join("proc/sys/fs/suid_dumpable")) {
+        if value.trim() == "1" {
+            findings.push(Finding {
+                category: "kernel",
+                severity: "low",
+                check: "memory dumps of privileged programs".into(),
+                evidence: "fs/suid_dumpable is 1".into(),
+                recommendation: "Set fs.suid_dumpable to 0 in /etc/sysctl.d and reload.".into(),
+                new: None,
+            });
+        }
+    }
     findings
 }
 
@@ -1532,6 +1544,27 @@ mod weak_ciphers {
         assert!(!ssh_audit(&root)
             .iter()
             .any(|f| f.check == "weak SSH ciphers"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod suid_dump {
+    use super::*;
+
+    #[test]
+    fn it_is_reported_only_when_unsafe() {
+        let root = std::env::temp_dir().join(format!("sk-suid_dump-{}", std::process::id()));
+        let file = root.join("proc/sys/fs/suid_dumpable");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "1\n").unwrap();
+        assert!(kernel_audit(&root)
+            .iter()
+            .any(|f| f.check == "memory dumps of privileged programs"));
+        fs::write(&file, "0\n").unwrap();
+        assert!(!kernel_audit(&root)
+            .iter()
+            .any(|f| f.check == "memory dumps of privileged programs"));
         fs::remove_dir_all(&root).unwrap();
     }
 }

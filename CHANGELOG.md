@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fs.suid_dumpable 1 is reported.
 - CBC and arcfour ciphers are reported.
 - IgnoreRhosts no is reported.
 - StrictModes no is reported.
