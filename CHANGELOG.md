@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `NOPASSWD: /bin/ls, PASSWD: ALL` is no longer reported, and `ALL` after a second `(user)` is.
 - A sudo rule followed by a comment, or written for a user ID such as `#1001`, is no longer missed.
 - Missing SYN flood protection is reported.
 - PermitUserEnvironment is reported.

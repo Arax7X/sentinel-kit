@@ -463,7 +463,11 @@ fn sudo_audit(root: &Path) -> Vec<Finding> {
         for line in contents.replace("\\\n", " ").lines().map(str::trim) {
             let line = without_comment(line);
             let anything = line.split("NOPASSWD:").skip(1).any(|commands| {
-                commands.split(',').any(|command| {
+                // PASSWD: asks again for this command and the ones after it.
+                let free = commands.split("PASSWD:").next().unwrap_or_default();
+                free.split(',').any(|command| {
+                    // Each command may follow a "(user)" and tags such as SETENV:.
+                    let command = command.rsplit(')').next().unwrap_or_default();
                     command
                         .rsplit(':')
                         .next()
@@ -1272,5 +1276,23 @@ mod sudo_comments {
                 "etc/sudoers: #1001 ALL=(ALL) NOPASSWD: ALL"
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod sudo_tags {
+    use super::*;
+
+    #[test]
+    fn a_later_tag_or_user_is_followed() {
+        let root = std::env::temp_dir().join(format!("sk-sudo-tags-{}", std::process::id()));
+        fs::create_dir_all(root.join("etc")).unwrap();
+        fs::write(
+            root.join("etc/sudoers"),
+            "a ALL=(ALL) NOPASSWD: /bin/ls, PASSWD: ALL\nb ALL=NOPASSWD: /bin/ls, (root) ALL\n",
+        )
+        .unwrap();
+        let found: Vec<_> = sudo_audit(&root).into_iter().map(|f| f.evidence).collect();
+        assert_eq!(found, ["etc/sudoers: b ALL=NOPASSWD: /bin/ls, (root) ALL"]);
     }
 }
