@@ -230,6 +230,18 @@ fn ssh_audit(root: &Path) -> Vec<Finding> {
                 new: None,
             });
         }
+        if key == "hostbasedauthentication" && value == "yes" {
+            findings.push(Finding {
+                category: "ssh",
+                severity: "medium",
+                check: "host-based SSH login".into(),
+                evidence: "HostbasedAuthentication yes".into(),
+                recommendation:
+                    "Set HostbasedAuthentication no; it trusts whole machines instead of people."
+                        .into(),
+                new: None,
+            });
+        }
         if key == "passwordauthentication" && value == "yes" {
             findings.push(password_login("PasswordAuthentication yes"));
         }
@@ -1139,5 +1151,33 @@ mod sudo {
         assert!(found
             .iter()
             .all(|f| f.evidence.starts_with("etc/sudoers.d/deploy: ")));
+    }
+}
+
+#[cfg(test)]
+mod host_login {
+    use super::*;
+
+    #[test]
+    fn it_is_reported_only_when_unsafe() {
+        let root = std::env::temp_dir().join(format!("sk-host_login-{}", std::process::id()));
+        fs::create_dir_all(root.join("etc/ssh")).unwrap();
+        fs::write(
+            root.join("etc/ssh/sshd_config"),
+            "HostbasedAuthentication yes\n",
+        )
+        .unwrap();
+        assert!(ssh_audit(&root)
+            .iter()
+            .any(|f| f.check == "host-based SSH login"));
+        fs::write(
+            root.join("etc/ssh/sshd_config"),
+            "HostbasedAuthentication no\n",
+        )
+        .unwrap();
+        assert!(!ssh_audit(&root)
+            .iter()
+            .any(|f| f.check == "host-based SSH login"));
+        fs::remove_dir_all(&root).unwrap();
     }
 }
