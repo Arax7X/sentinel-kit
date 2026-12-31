@@ -279,6 +279,17 @@ fn ssh_audit(root: &Path) -> Vec<Finding> {
                 new: None,
             });
         }
+        if key == "ignorerhosts" && value == "no" {
+            findings.push(Finding {
+                category: "ssh",
+                severity: "medium",
+                check: "rhosts files over SSH".into(),
+                evidence: "IgnoreRhosts no".into(),
+                recommendation:
+                    "Set IgnoreRhosts yes so users cannot name trusted hosts themselves.".into(),
+                new: None,
+            });
+        }
         if key == "passwordauthentication" && value == "yes" {
             findings.push(password_login("PasswordAuthentication yes"));
         }
@@ -1464,6 +1475,27 @@ mod strict_modes {
         assert!(!ssh_audit(&root)
             .iter()
             .any(|f| f.check == "SSH file permission checks"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod rhosts {
+    use super::*;
+
+    #[test]
+    fn it_is_reported_only_when_unsafe() {
+        let root = std::env::temp_dir().join(format!("sk-rhosts-{}", std::process::id()));
+        let file = root.join("etc/ssh/sshd_config");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "IgnoreRhosts no\n").unwrap();
+        assert!(ssh_audit(&root)
+            .iter()
+            .any(|f| f.check == "rhosts files over SSH"));
+        fs::write(&file, "IgnoreRhosts yes\n").unwrap();
+        assert!(!ssh_audit(&root)
+            .iter()
+            .any(|f| f.check == "rhosts files over SSH"));
         fs::remove_dir_all(&root).unwrap();
     }
 }

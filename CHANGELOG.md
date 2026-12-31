@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- IgnoreRhosts no is reported.
 - StrictModes no is reported.
 - ICMP redirects are judged for each interface: `all` set to 0 no longer hides an interface that still accepts them, and a router that has them off per interface is not reported.
 - Password logins that PAM still allows through keyboard-interactive are reported, although `PasswordAuthentication` is `no`.
