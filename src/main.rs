@@ -267,6 +267,18 @@ fn ssh_audit(root: &Path) -> Vec<Finding> {
                 new: None,
             });
         }
+        if key == "strictmodes" && value == "no" {
+            findings.push(Finding {
+                category: "ssh",
+                severity: "medium",
+                check: "SSH file permission checks".into(),
+                evidence: "StrictModes no".into(),
+                recommendation:
+                    "Set StrictModes yes; keys in files others can write are otherwise accepted."
+                        .into(),
+                new: None,
+            });
+        }
         if key == "passwordauthentication" && value == "yes" {
             findings.push(password_login("PasswordAuthentication yes"));
         }
@@ -1432,5 +1444,26 @@ mod redirects {
         assert_eq!(found("host-off", "0", "0", "0"), 0);
         assert_eq!(found("router-own-off", "1", "0", "1"), 0);
         assert_eq!(found("router-on", "1", "1", "1"), 1);
+    }
+}
+
+#[cfg(test)]
+mod strict_modes {
+    use super::*;
+
+    #[test]
+    fn it_is_reported_only_when_unsafe() {
+        let root = std::env::temp_dir().join(format!("sk-strict_modes-{}", std::process::id()));
+        let file = root.join("etc/ssh/sshd_config");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "StrictModes no\n").unwrap();
+        assert!(ssh_audit(&root)
+            .iter()
+            .any(|f| f.check == "SSH file permission checks"));
+        fs::write(&file, "StrictModes yes\n").unwrap();
+        assert!(!ssh_audit(&root)
+            .iter()
+            .any(|f| f.check == "SSH file permission checks"));
+        fs::remove_dir_all(&root).unwrap();
     }
 }
