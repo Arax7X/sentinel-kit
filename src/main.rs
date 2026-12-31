@@ -443,6 +443,15 @@ fn sudoers_files(root: &Path) -> Vec<String> {
     files
 }
 
+/// A sudoers line without its comment. `#1000` is a user ID and `#include` has no
+/// rule after it, so a `#` followed by a digit does not start a comment.
+fn without_comment(line: &str) -> &str {
+    let comment = line
+        .match_indices('#')
+        .find(|(at, _)| !line[at + 1..].starts_with(|c: char| c.is_ascii_digit()));
+    comment.map_or(line, |(at, _)| &line[..at]).trim_end()
+}
+
 /// Rules that hand out every command without asking for a password.
 fn sudo_audit(root: &Path) -> Vec<Finding> {
     let mut findings = Vec::new();
@@ -452,9 +461,7 @@ fn sudo_audit(root: &Path) -> Vec<Finding> {
         };
         // A backslash at the end carries a rule on to the next line.
         for line in contents.replace("\\\n", " ").lines().map(str::trim) {
-            if line.starts_with('#') {
-                continue;
-            }
+            let line = without_comment(line);
             let anything = line.split("NOPASSWD:").skip(1).any(|commands| {
                 commands.split(',').any(|command| {
                     command
@@ -1245,5 +1252,25 @@ mod syn_cookies {
             assert!(kernel_audit(&root).is_empty());
         }
         fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod sudo_comments {
+    use super::*;
+
+    #[test]
+    fn comments_are_not_part_of_a_rule() {
+        let root = std::env::temp_dir().join(format!("sk-sudo-comments-{}", std::process::id()));
+        fs::create_dir_all(root.join("etc")).unwrap();
+        fs::write(root.join("etc/sudoers"), "a ALL=(ALL) NOPASSWD: ALL # for CI\n#1001 ALL=(ALL) NOPASSWD: ALL\n# b ALL=NOPASSWD: ALL\nc ALL=NOPASSWD: /bin/ls # not: ALL\n").unwrap();
+        let found: Vec<_> = sudo_audit(&root).into_iter().map(|f| f.evidence).collect();
+        assert_eq!(
+            found,
+            [
+                "etc/sudoers: a ALL=(ALL) NOPASSWD: ALL",
+                "etc/sudoers: #1001 ALL=(ALL) NOPASSWD: ALL"
+            ]
+        );
     }
 }
