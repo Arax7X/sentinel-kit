@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Password logins are not reported when `AuthenticationMethods` asks for a key every time.
 - accept_source_route 1 is reported.
 - dmesg_restrict 0 is reported.
 - ptrace_scope 0 is reported.

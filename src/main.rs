@@ -326,6 +326,10 @@ fn ssh_audit(root: &Path) -> Vec<Finding> {
             .collect();
         !lists.is_empty() && lists.iter().all(|list| list.contains("publickey"))
     });
+    // A password asked for on top of a key lets nobody in by itself.
+    if key_needed {
+        findings.retain(|f| f.check != "password authentication");
+    }
     if setting("passwordauthentication") == Some("no")
         && setting("usepam") == Some("yes")
         && !key_needed
@@ -1670,6 +1674,23 @@ mod source_route {
         assert!(!kernel_audit(&root)
             .iter()
             .any(|f| f.check == "source routed packets"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod key_always_needed {
+    use super::*;
+
+    #[test]
+    fn a_password_on_top_of_a_key_is_not_a_password_login() {
+        let root = std::env::temp_dir().join(format!("sk-twostep-{}", std::process::id()));
+        fs::create_dir_all(root.join("etc/ssh")).unwrap();
+        for (methods, found) in [("publickey,password", 0), ("publickey password", 1)] {
+            let text = format!("PasswordAuthentication yes\nAuthenticationMethods {methods}\n");
+            fs::write(root.join("etc/ssh/sshd_config"), text).unwrap();
+            assert_eq!(ssh_audit(&root).len(), found, "{methods}");
+        }
         fs::remove_dir_all(&root).unwrap();
     }
 }
