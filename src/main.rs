@@ -512,6 +512,19 @@ fn kernel_audit(root: &Path) -> Vec<Finding> {
             });
         }
     }
+    if let Ok(value) = fs::read_to_string(root.join("proc/sys/kernel/unprivileged_bpf_disabled")) {
+        if value.trim() == "0" {
+            findings.push(Finding {
+                category: "kernel",
+                severity: "medium",
+                check: "unprivileged BPF".into(),
+                evidence: "Any user can load BPF programs into the kernel".into(),
+                recommendation: "Set kernel.unprivileged_bpf_disabled to 1 in /etc/sysctl.d."
+                    .into(),
+                new: None,
+            });
+        }
+    }
     if let Ok(value) = fs::read_to_string(root.join("proc/sys/fs/suid_dumpable")) {
         if value.trim() == "1" {
             findings.push(Finding {
@@ -1827,5 +1840,23 @@ mod permissions {
             ]
         );
         fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod bpf {
+    use super::*;
+
+    #[test]
+    fn only_a_zero_is_reported() {
+        for (value, expected) in [("0", 1), ("1", 0), ("2", 0)] {
+            let root = std::env::temp_dir().join(format!("sk-bpf{value}-{}", std::process::id()));
+            let folder = root.join("proc/sys/kernel");
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("unprivileged_bpf_disabled"), value).unwrap();
+            let found = kernel_audit(&root);
+            assert_eq!(found.len(), expected, "{value}");
+            fs::remove_dir_all(root).unwrap();
+        }
     }
 }
