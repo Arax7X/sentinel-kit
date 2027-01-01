@@ -9,6 +9,7 @@ It reads only local system configuration and `/proc` state. It does not scan rem
 - SSH root-login and password-authentication policy
 - Kernel forwarding, redirects, and reverse-path filtering
 - Duplicate UID 0 accounts
+- Permissions of password files, SSH host keys, and sudo and SSH settings
 - Login umask
 - Locally observed TCP listeners
 - Text and JSON reports

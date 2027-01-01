@@ -711,6 +711,61 @@ fn file_audit(root: &Path) -> Vec<Finding> {
     findings
 }
 
+/// Account, sudo and SSH files whose permissions let the wrong people in.
+#[cfg(unix)]
+fn permission_audit(root: &Path) -> Vec<Finding> {
+    use std::os::unix::fs::MetadataExt;
+    let mut files: Vec<String> = ["etc/passwd", "etc/group", "etc/shadow", "etc/gshadow"]
+        .map(String::from)
+        .to_vec();
+    files.push("etc/ssh/sshd_config".into());
+    files.extend(sudoers_files(root));
+    for folder in ["etc/ssh", "etc/ssh/sshd_config.d"] {
+        let Ok(entries) = fs::read_dir(root.join(folder)) else {
+            continue;
+        };
+        files.extend(entries.flatten().filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let host_key = name.starts_with("ssh_host_") && name.ends_with("_key");
+            (host_key || name.ends_with(".conf") && folder.ends_with(".d"))
+                .then(|| format!("{folder}/{name}"))
+        }));
+    }
+    files.sort();
+    let mut findings = Vec::new();
+    for file in files {
+        // A link in a mounted image may point at a file of the machine reading it.
+        let Ok(found) = fs::symlink_metadata(root.join(&file)) else {
+            continue;
+        };
+        if !found.is_file() {
+            continue;
+        }
+        let mode = found.mode() & 0o7777;
+        // Only root and, on some systems, a group made for it may read these.
+        let secret = file.ends_with("shadow") || file.contains("ssh_host_");
+        let read = secret && mode & 0o004 != 0;
+        let written = mode & 0o002 != 0 || (mode & 0o020 != 0 && (secret || found.gid() != 0));
+        if read || written {
+            let who = if written { "changed" } else { "read" };
+            findings.push(Finding {
+                category: "filesystem",
+                severity: "high",
+                check: format!("file that others can {who}"),
+                evidence: format!("{file} has mode {mode:04o}"),
+                recommendation: "Take the extra permission away with chmod, then check whether the file was used or changed.".into(),
+                new: None,
+            });
+        }
+    }
+    findings
+}
+
+#[cfg(not(unix))]
+fn permission_audit(_root: &Path) -> Vec<Finding> {
+    Vec::new()
+}
+
 /// Loopback addresses as /proc writes them: 127.x.x.x and ::1.
 fn is_loopback(address: &str) -> bool {
     (address.len() == 8 && address.ends_with("7F"))
@@ -784,6 +839,7 @@ fn run(root: &Path) -> Report {
     findings.extend(password_audit(root));
     findings.extend(sudo_audit(root));
     findings.extend(file_audit(root));
+    findings.extend(permission_audit(root));
 
     let listening = listening_ports(root);
     if !listening.is_empty() {
@@ -1731,6 +1787,45 @@ mod root_with_passwords_off {
             fs::write(root.join("etc/ssh/sshd_config"), text).unwrap();
             assert_eq!(ssh_audit(&root)[0].severity, severity, "{rest}");
         }
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(all(test, unix))]
+mod permissions {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn open_secrets_and_writable_settings_are_reported() {
+        let root = std::env::temp_dir().join(format!("sk-modes-{}", std::process::id()));
+        fs::create_dir_all(root.join("etc/ssh")).unwrap();
+        let mode = |file: &str, mode: u32| {
+            fs::write(root.join(file), "").unwrap();
+            fs::set_permissions(root.join(file), fs::Permissions::from_mode(mode)).unwrap();
+        };
+        // The usual modes, including Fedora's group-readable host keys.
+        mode("etc/passwd", 0o644);
+        mode("etc/shadow", 0o640);
+        mode("etc/sudoers", 0o440);
+        mode("etc/ssh/ssh_host_ed25519_key", 0o640);
+        mode("etc/ssh/ssh_host_ed25519_key.pub", 0o644);
+        assert!(permission_audit(&root).is_empty());
+        mode("etc/passwd", 0o666);
+        mode("etc/shadow", 0o644);
+        mode("etc/ssh/ssh_host_ed25519_key", 0o604);
+        let found: Vec<_> = permission_audit(&root)
+            .into_iter()
+            .map(|f| f.evidence)
+            .collect();
+        assert_eq!(
+            found,
+            [
+                "etc/passwd has mode 0666",
+                "etc/shadow has mode 0644",
+                "etc/ssh/ssh_host_ed25519_key has mode 0604",
+            ]
+        );
         fs::remove_dir_all(&root).unwrap();
     }
 }

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Password files, SSH host keys, and sudo and SSH settings that the wrong people can read or change are reported.
 - `PermitRootLogin yes` is low, not high, when no password can log anyone in.
 - Password logins are not reported when `AuthenticationMethods` asks for a key every time.
 - accept_source_route 1 is reported.
