@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Cutting the output short, as with `| head`, no longer ends in a panic.
 - Kernels that let any user load BPF programs are reported.
 - Password files, SSH host keys, and sudo and SSH settings that the wrong people can read or change are reported.
 - `PermitRootLogin yes` is low, not high, when no password can log anyone in.
