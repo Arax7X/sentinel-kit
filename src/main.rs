@@ -330,6 +330,19 @@ fn ssh_audit(root: &Path) -> Vec<Finding> {
     if key_needed {
         findings.retain(|f| f.check != "password authentication");
     }
+    // Where no password can log anyone in, "yes" lets root in with a key only.
+    let no_password = key_needed
+        || (all_read
+            && setting("passwordauthentication") == Some("no")
+            && (setting("kbdinteractiveauthentication") == Some("no")
+                || setting("usepam") == Some("no")));
+    if no_password {
+        for finding in &mut findings {
+            if finding.check == "root SSH login policy" {
+                finding.severity = "low";
+            }
+        }
+    }
     if setting("passwordauthentication") == Some("no")
         && setting("usepam") == Some("yes")
         && !key_needed
@@ -1690,6 +1703,33 @@ mod key_always_needed {
             let text = format!("PasswordAuthentication yes\nAuthenticationMethods {methods}\n");
             fs::write(root.join("etc/ssh/sshd_config"), text).unwrap();
             assert_eq!(ssh_audit(&root).len(), found, "{methods}");
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod root_with_passwords_off {
+    use super::*;
+
+    #[test]
+    fn root_login_is_high_only_when_a_password_can_be_used() {
+        let root = std::env::temp_dir().join(format!("sk-rootkey-{}", std::process::id()));
+        fs::create_dir_all(root.join("etc/ssh")).unwrap();
+        for (rest, severity) in [
+            ("PasswordAuthentication no\n", "high"),
+            ("PasswordAuthentication no\nUsePAM no\n", "low"),
+            (
+                "PasswordAuthentication no\nUsePAM yes\nKbdInteractiveAuthentication no\n",
+                "low",
+            ),
+            ("AuthenticationMethods publickey\n", "low"),
+            ("PasswordAuthentication no\nUsePAM yes\n", "high"),
+            ("PasswordAuthentication yes\n", "high"),
+        ] {
+            let text = format!("PermitRootLogin yes\n{rest}");
+            fs::write(root.join("etc/ssh/sshd_config"), text).unwrap();
+            assert_eq!(ssh_audit(&root)[0].severity, severity, "{rest}");
         }
         fs::remove_dir_all(&root).unwrap();
     }

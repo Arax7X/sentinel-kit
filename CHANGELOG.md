@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `PermitRootLogin yes` is low, not high, when no password can log anyone in.
 - Password logins are not reported when `AuthenticationMethods` asks for a key every time.
 - accept_source_route 1 is reported.
 - dmesg_restrict 0 is reported.
