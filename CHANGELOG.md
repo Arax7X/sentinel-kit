@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- An account with an empty password field in `/etc/passwd` is reported.
 - Every file that `sshd_config` includes is read, from any folder and from other included files.
 - Cutting the output short, as with `| head`, no longer ends in a panic.
 - Kernels that let any user load BPF programs are reported.

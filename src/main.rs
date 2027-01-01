@@ -719,23 +719,32 @@ fn account_audit(root: &Path) -> Vec<Finding> {
     findings
 }
 
+/// Accounts whose password field is empty. It is usually in /etc/shadow, which an
+/// "x" in /etc/passwd points to, but an empty field in /etc/passwd counts as well.
 fn password_audit(root: &Path) -> Vec<Finding> {
-    let Ok(contents) = fs::read_to_string(root.join("etc/shadow")) else {
-        return Vec::new();
-    };
-    contents
-        .lines()
-        .filter_map(|line| {
+    let mut names = Vec::new();
+    for file in ["etc/shadow", "etc/passwd"] {
+        let contents = fs::read_to_string(root.join(file)).unwrap_or_default();
+        for line in contents.lines() {
             let mut fields = line.split(':');
-            let (name, hash) = (fields.next()?, fields.next()?);
-            (!name.is_empty() && hash.is_empty()).then(|| Finding {
-                category: "accounts",
-                severity: "high",
-                check: "empty password".into(),
-                evidence: format!("{name} has no password"),
-                recommendation: "Set a password or lock the account with passwd -l.".into(),
-                new: None,
-            })
+            if let (Some(name), Some("")) = (fields.next(), fields.next()) {
+                // A "+" or "-" line takes accounts from a network directory.
+                let real = !name.is_empty() && !name.starts_with(['+', '-', '#']);
+                if real && !names.contains(&name.to_string()) {
+                    names.push(name.to_string());
+                }
+            }
+        }
+    }
+    names
+        .into_iter()
+        .map(|name| Finding {
+            category: "accounts",
+            severity: "high",
+            check: "empty password".into(),
+            evidence: format!("{name} has no password"),
+            recommendation: "Set a password or lock the account with passwd -l.".into(),
+            new: None,
         })
         .collect()
 }
@@ -2025,6 +2034,28 @@ mod every_include {
         .unwrap();
         let found: Vec<_> = ssh_audit(&root).into_iter().map(|f| f.evidence).collect();
         assert_eq!(found, ["Ciphers aes256-cbc"]);
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod empty_in_passwd {
+    use super::*;
+
+    #[test]
+    fn passwd_is_looked_at_too() {
+        let root = std::env::temp_dir().join(format!("sk-pwd-{}", std::process::id()));
+        fs::create_dir_all(root.join("etc")).unwrap();
+        fs::write(
+            root.join("etc/passwd"),
+            "root:x:0:0::/root:/bin/sh\nguest::1000:1000::/h:/bin/sh\n+::::::\n",
+        )
+        .unwrap();
+        let found: Vec<_> = password_audit(&root)
+            .into_iter()
+            .map(|f| f.evidence)
+            .collect();
+        assert_eq!(found, ["guest has no password"]);
         fs::remove_dir_all(&root).unwrap();
     }
 }
