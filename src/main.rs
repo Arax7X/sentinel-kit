@@ -154,10 +154,12 @@ fn unreadable(root: &Path) -> Vec<String> {
         }));
     }
     files.extend(sudoers_files(root));
+    files.extend(ssh_config(root).into_iter().flat_map(|c| c.unreadable));
     files.retain(|file| {
         fs::read(root.join(file)).is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound)
     });
     files.sort();
+    files.dedup();
     files
 }
 
@@ -172,55 +174,135 @@ fn global_lines(file: &str) -> impl Iterator<Item = &str> {
         })
 }
 
-fn ssh_audit(root: &Path) -> Vec<Finding> {
-    let mut findings = Vec::new();
-    let path = root.join("etc/ssh/sshd_config");
-    let Ok(main) = fs::read_to_string(path) else {
-        return findings;
-    };
-    // Drop-in files are included at the top, and sshd keeps the first value it sees.
-    let mut drop_ins: Vec<_> = fs::read_dir(root.join("etc/ssh/sshd_config.d"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|e| e == "conf"))
-        .collect();
-    drop_ins.sort();
-    // An unreadable file, or one included from elsewhere, may hold any setting.
-    let mut all_read = global_lines(&main).all(|line| {
-        let mut words = line.split_whitespace();
-        let include = words
-            .next()
-            .is_some_and(|k| k.eq_ignore_ascii_case("include"));
-        !include || words.all(|target| target.contains("sshd_config.d/"))
-    });
-    let drop_ins: Vec<String> = drop_ins
-        .into_iter()
-        .filter_map(|file| {
-            let text = fs::read_to_string(file).ok();
-            all_read &= text.is_some();
-            text
-        })
-        .collect();
-    // The first value of each setting, by name.
-    let mut seen = std::collections::HashMap::new();
-    let mut lines = Vec::new();
-    let mut included = false;
-    for line in global_lines(&main) {
-        // Like every sshd keyword, "Include" can be written in any case. The drop-in
-        // files count from where it is written, so lines above it win over them.
-        let key = line.split_whitespace().next().unwrap_or_default();
-        if !key.eq_ignore_ascii_case("include") {
-            lines.push(line);
-        } else if !included {
-            included = true;
-            // A Match block ends with the file it is written in, so each is cut on its own.
-            lines.extend(drop_ins.iter().flat_map(|file| global_lines(file)));
+/// Where a file of the audited system really is. A link in a mounted image that
+/// starts with "/" means that system's root, not this machine's.
+fn in_root(root: &Path, file: &str) -> PathBuf {
+    let mut path = root.join(file);
+    for _ in 0..8 {
+        let Ok(target) = fs::read_link(&path) else {
+            break;
+        };
+        path = match target.strip_prefix("/") {
+            Ok(inside) => root.join(inside),
+            Err(_) => path.parent().unwrap_or(root).join(target),
+        };
+    }
+    path
+}
+
+/// Whether a file name fits a pattern with `*` and `?`, as Include takes.
+fn fits(pattern: &[u8], name: &[u8]) -> bool {
+    match pattern.split_first() {
+        None => name.is_empty(),
+        Some((b'*', rest)) => (0..=name.len()).any(|at| fits(rest, &name[at..])),
+        Some((c, rest)) => name
+            .split_first()
+            .is_some_and(|(n, name)| (*c == b'?' || c == n) && fits(rest, name)),
+    }
+}
+
+/// What sshd_config says, with every Include put in the place where it is written.
+#[derive(Default)]
+struct SshConfig {
+    lines: Vec<String>,
+    /// Included files or folders that exist but could not be read.
+    unreadable: Vec<String>,
+    /// Something included is not known, so any setting may be hiding in it.
+    incomplete: bool,
+}
+
+impl SshConfig {
+    fn add(&mut self, root: &Path, text: &str, open: &mut Vec<String>) {
+        for line in global_lines(text) {
+            let mut words = line
+                .split(|c: char| c.is_whitespace() || c == '=')
+                .filter(|word| !word.is_empty());
+            let include = words
+                .next()
+                .is_some_and(|k| k.eq_ignore_ascii_case("include"));
+            if !include {
+                self.lines.push(line.to_string());
+                continue;
+            }
+            for target in words {
+                self.include(root, target.trim_matches('"'), open);
+            }
         }
     }
 
-    for line in lines {
+    fn include(&mut self, root: &Path, target: &str, open: &mut Vec<String>) {
+        // A name that does not start with "/" is looked for in /etc/ssh.
+        let target = match target.strip_prefix('/') {
+            Some(absolute) => absolute.to_string(),
+            None => format!("etc/ssh/{target}"),
+        };
+        let (folder, name) = target.rsplit_once('/').unwrap_or(("", &target));
+        let files = if !target.contains(['*', '?']) {
+            vec![target.clone()]
+        } else if folder.contains(['*', '?']) {
+            self.incomplete = true;
+            return;
+        } else {
+            match fs::read_dir(in_root(root, folder)) {
+                Ok(entries) => {
+                    let mut found: Vec<String> = entries
+                        .flatten()
+                        .filter_map(|entry| entry.file_name().into_string().ok())
+                        .filter(|n| !n.starts_with('.') && fits(name.as_bytes(), n.as_bytes()))
+                        .map(|n| format!("{folder}/{n}"))
+                        .collect();
+                    found.sort();
+                    found
+                }
+                Err(e) => {
+                    if e.kind() != std::io::ErrorKind::NotFound {
+                        self.unreadable.push(folder.to_string());
+                        self.incomplete = true;
+                    }
+                    return;
+                }
+            }
+        };
+        for file in files {
+            // sshd stops at 16 levels; a file that includes itself goes no further.
+            if open.len() >= 16 || open.contains(&file) {
+                continue;
+            }
+            match fs::read_to_string(in_root(root, &file)) {
+                Ok(text) => {
+                    open.push(file);
+                    // A Match block ends with the file it is written in.
+                    self.add(root, &text, open);
+                    open.pop();
+                }
+                Err(e) => {
+                    self.incomplete = true;
+                    if e.kind() != std::io::ErrorKind::NotFound {
+                        self.unreadable.push(file);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn ssh_config(root: &Path) -> Option<SshConfig> {
+    let main = fs::read_to_string(in_root(root, "etc/ssh/sshd_config")).ok()?;
+    let mut config = SshConfig::default();
+    config.add(root, &main, &mut Vec::new());
+    Some(config)
+}
+
+fn ssh_audit(root: &Path) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    let Some(config) = ssh_config(root) else {
+        return findings;
+    };
+    let all_read = !config.incomplete;
+    // The first value of each setting, by name.
+    let mut seen = std::collections::HashMap::new();
+
+    for line in config.lines.iter().map(String::as_str) {
         // "Key value" and "Key=value" are both allowed.
         let mut parts = line
             .split(|c: char| c.is_whitespace() || c == '=')
@@ -1886,5 +1968,63 @@ mod bpf {
             assert_eq!(found.len(), expected, "{value}");
             fs::remove_dir_all(root).unwrap();
         }
+    }
+}
+
+#[cfg(test)]
+mod every_include {
+    use super::*;
+
+    #[test]
+    fn included_files_are_read_wherever_they_are() {
+        let root = std::env::temp_dir().join(format!("sk-incl-{}", std::process::id()));
+        for (file, text) in [
+            (
+                "etc/ssh/sshd_config",
+                "Include custom/*.conf /etc/ssh/one.conf\nPasswordAuthentication yes\n",
+            ),
+            ("etc/ssh/custom/a.conf", "Include /etc/more/deep.conf\n"),
+            (
+                "etc/more/deep.conf",
+                "PasswordAuthentication no\nPermitRootLogin yes\n",
+            ),
+            (
+                "etc/ssh/one.conf",
+                "Include one.conf\nPermitEmptyPasswords yes\n",
+            ),
+        ] {
+            let path = root.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let found: Vec<_> = ssh_audit(&root).into_iter().map(|f| f.evidence).collect();
+        assert_eq!(found, ["PermitRootLogin yes", "PermitEmptyPasswords yes"]);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_absolute_link_stays_inside_the_audited_system() {
+        let root = std::env::temp_dir().join(format!("sk-link-{}", std::process::id()));
+        fs::create_dir_all(root.join("etc/ssh")).unwrap();
+        fs::create_dir_all(root.join("usr/share/policy-for-test")).unwrap();
+        fs::write(
+            root.join("usr/share/policy-for-test/ssh.txt"),
+            "Ciphers aes256-cbc\n",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(
+            "/usr/share/policy-for-test/ssh.txt",
+            root.join("etc/ssh/policy.config"),
+        )
+        .unwrap();
+        fs::write(
+            root.join("etc/ssh/sshd_config"),
+            "Include policy.config\nPasswordAuthentication no\n",
+        )
+        .unwrap();
+        let found: Vec<_> = ssh_audit(&root).into_iter().map(|f| f.evidence).collect();
+        assert_eq!(found, ["Ciphers aes256-cbc"]);
+        fs::remove_dir_all(&root).unwrap();
     }
 }
