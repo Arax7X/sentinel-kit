@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A library in `/etc/ld.so.preload` is reported as high, and the file is checked for loose permissions.
 - An account with an empty password field in `/etc/passwd` is reported.
 - Every file that `sshd_config` includes is read, from any folder and from other included files.
 - Cutting the output short, as with `| head`, no longer ends in a panic.

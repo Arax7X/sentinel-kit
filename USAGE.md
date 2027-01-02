@@ -11,6 +11,7 @@ It reads only local system configuration and `/proc` state. It does not scan rem
 - Duplicate UID 0 accounts
 - Permissions of password files, SSH host keys, and sudo and SSH settings
 - Login umask
+- Libraries that `/etc/ld.so.preload` forces into every program
 - Locally observed TCP listeners
 - Text and JSON reports
 

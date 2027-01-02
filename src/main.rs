@@ -143,6 +143,7 @@ fn unreadable(root: &Path) -> Vec<String> {
         "etc/passwd",
         "etc/shadow",
         "etc/login.defs",
+        "etc/ld.so.preload",
     ]
     .map(String::from)
     .to_vec();
@@ -772,6 +773,33 @@ fn without_comment(line: &str) -> &str {
     comment.map_or(line, |(at, _)| &line[..at]).trim_end()
 }
 
+/// A library named in /etc/ld.so.preload is loaded into every program, which is how
+/// many rootkits hide. Few systems need the file at all.
+fn preload_audit(root: &Path) -> Vec<Finding> {
+    let Ok(contents) = fs::read_to_string(in_root(root, "etc/ld.so.preload")) else {
+        return Vec::new();
+    };
+    // Names are separated by spaces, colons or new lines; "#" starts a comment.
+    let libraries: Vec<&str> = contents
+        .lines()
+        .filter_map(|line| line.split('#').next())
+        .flat_map(|line| line.split(|c: char| c.is_whitespace() || c == ':'))
+        .filter(|name| !name.is_empty())
+        .collect();
+    if libraries.is_empty() {
+        return Vec::new();
+    }
+    vec![Finding {
+        category: "filesystem",
+        severity: "high",
+        check: "library loaded into every program".into(),
+        evidence: format!("etc/ld.so.preload names {}", libraries.join(", ")),
+        recommendation:
+            "Check which package installed each library; remove entries nobody can explain.".into(),
+        new: None,
+    }]
+}
+
 /// Rules that hand out every command without asking for a password.
 fn sudo_audit(root: &Path) -> Vec<Finding> {
     let mut findings = Vec::new();
@@ -851,6 +879,7 @@ fn permission_audit(root: &Path) -> Vec<Finding> {
         .map(String::from)
         .to_vec();
     files.push("etc/ssh/sshd_config".into());
+    files.push("etc/ld.so.preload".into());
     files.extend(sudoers_files(root));
     for folder in ["etc/ssh", "etc/ssh/sshd_config.d"] {
         let Ok(entries) = fs::read_dir(root.join(folder)) else {
@@ -970,6 +999,7 @@ fn run(root: &Path) -> Report {
     findings.extend(account_audit(root));
     findings.extend(password_audit(root));
     findings.extend(sudo_audit(root));
+    findings.extend(preload_audit(root));
     findings.extend(file_audit(root));
     findings.extend(permission_audit(root));
 
@@ -2056,6 +2086,29 @@ mod empty_in_passwd {
             .map(|f| f.evidence)
             .collect();
         assert_eq!(found, ["guest has no password"]);
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod system_preload {
+    use super::*;
+
+    #[test]
+    fn a_preloaded_library_is_reported_and_comments_are_not() {
+        let root = std::env::temp_dir().join(format!("sk-preload-{}", std::process::id()));
+        fs::create_dir_all(root.join("etc")).unwrap();
+        fs::write(root.join("etc/ld.so.preload"), "# none\n\n").unwrap();
+        assert!(preload_audit(&root).is_empty());
+        fs::write(
+            root.join("etc/ld.so.preload"),
+            "/lib/a.so:/lib/b.so # why\n",
+        )
+        .unwrap();
+        assert_eq!(
+            preload_audit(&root)[0].evidence,
+            "etc/ld.so.preload names /lib/a.so, /lib/b.so"
+        );
         fs::remove_dir_all(&root).unwrap();
     }
 }
